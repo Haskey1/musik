@@ -3,6 +3,7 @@ package playback
 import (
 	"database/sql"
 	"errors"
+	"slices"
 	"time"
 
 	"github.com/torwin-job/musik/player/internal/db"
@@ -181,15 +182,16 @@ func (e *Engine) ApplyEvent(sess *Session, ev Event) EventResult {
 			}
 		}
 		signed, action := taste.WeightFromListen(listened, dur, reason)
+		daypart := db.DayPart(time.Now().Hour())
+		var finishedVector []float32
 		if row, ok := e.Idx.RowOf(ev.TrackID); ok {
 			vector := e.Idx.Vector(row)
 			if outcome == "finished" {
 				if signed <= 0 {
 					signed = 1
 				}
-				e.TasteState.UpdatePositive(vector, signed, e.Cfg.TasteAlpha,
-					db.DayPart(time.Now().Hour()), &sess.TasteState)
-				e.PersistTaste(vector, signed, e.Cfg.TasteAlpha)
+				e.TasteState.UpdatePositive(vector, signed, e.Cfg.TasteAlpha, daypart, &sess.TasteState)
+				finishedVector = slices.Clone(vector)
 			} else if outcome == "early_skip" {
 				e.TasteState.AddEarlySkip(&sess.TasteState, vector, 1-ratio)
 				signed = 0
@@ -206,9 +208,6 @@ func (e *Engine) ApplyEvent(sess *Session, ev Event) EventResult {
 		if outcome == "finished" {
 			_ = e.Store.BumpRecStats(ev.TrackID, 0, 0, 1)
 			e.Idx.BumpCompletedLocal(ev.TrackID)
-			if row, ok := e.Idx.RowOf(ev.TrackID); ok {
-				e.learnActiveContexts(sess, e.Idx.Vector(row), 1)
-			}
 		}
 		if sess.Prev != 0 && sess.Prev != ev.TrackID && sess.Mode != "share" {
 			provenance := "radio"
@@ -223,6 +222,15 @@ func (e *Engine) ApplyEvent(sess *Session, ev Event) EventResult {
 			e.dropFromQueue(sess, ev.TrackID)
 		}
 		nextID := e.Advance(sess)
+		if len(finishedVector) > 0 {
+			// Keep the updated in-memory taste for the refill. Disk writes and
+			// centroid rebuilding can run after advancing and warming the stream.
+			contextIDs := slices.Clone(sess.ActiveContextIDs)
+			e.enqueue(func() {
+				e.persistTaste(finishedVector, signed, e.Cfg.TasteAlpha, daypart)
+				e.learnContexts(contextIDs, finishedVector, 1)
+			})
+		}
 		return EventResult{
 			OK: true, IsEnd: true, SignedWeight: signed,
 			NextID: nextID, Ended: nextID == 0,
@@ -252,9 +260,10 @@ func (e *Engine) ApplyEvent(sess *Session, ev Event) EventResult {
 		if row, ok := e.Idx.RowOf(ev.TrackID); ok {
 			vec := e.Idx.Vector(row)
 			if ev.Type == "like" {
+				daypart := db.DayPart(time.Now().Hour())
 				e.TasteState.UpdatePositive(vec, taste.LikeWeight(), e.Cfg.TasteAlpha,
-					db.DayPart(time.Now().Hour()), &sess.TasteState)
-				e.PersistTaste(vec, taste.LikeWeight(), e.Cfg.TasteAlpha)
+					daypart, &sess.TasteState)
+				e.persistTaste(vec, taste.LikeWeight(), e.Cfg.TasteAlpha, daypart)
 			} else {
 				e.TasteState.AddDislike(vec, -taste.DislikeWeight())
 				e.persistTasteState(db.DayPart(time.Now().Hour()))

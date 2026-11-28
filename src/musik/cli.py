@@ -398,20 +398,19 @@ def db_rebuild_transitions(
 
 @app.command("lyrics")
 def lyrics_cmd(
-    limit: Optional[int] = typer.Option(None, "--limit", help="Сколько треков обработать"),
+    limit: Optional[int] = typer.Option(None, "--limit", min=0, help="Сколько треков обработать"),
     force: bool = typer.Option(False, "--force", help="Перекачать даже если уже ready"),
     track: Optional[str] = typer.Option(
         None, "--track", "-t", help="Один трек: id или поисковая строка"
     ),
-    delay: float = typer.Option(0.35, "--delay", help="Пауза между запросами к LRCLIB (сек)"),
+    delay: float = typer.Option(0.7, "--delay", min=0.0, help="Пауза между запросами к LRCLIB (сек)"),
     verbose: bool = typer.Option(False, "--verbose", "-v"),
 ) -> None:
-    """Скачать тексты с LRCLIB и сохранить в таблицу lyrics."""
+    """Обновить тексты в каталоге через LRCLIB и lyrics.ovh."""
     _setup_logging(verbose)
     ensure_db()
     from musik.lyrics import fetch_library_lyrics, get_lyrics
-    from musik.lyrics.lrclib import fetch_lyrics
-    from musik.lyrics.store import upsert_lyrics
+    from musik.lyrics.pipeline import refresh_track_lyrics
 
     if track:
         tid = _resolve_track_arg(track)
@@ -419,25 +418,14 @@ def lyrics_cmd(
         if not meta:
             console.print(f"[red]Нет трека {tid}[/red]")
             raise typer.Exit(1)
-        hit = fetch_lyrics(
-            artist=meta.get("artist") or "",
-            title=meta.get("title") or "",
-            album=meta.get("album") or "",
-            duration_sec=meta.get("duration"),
-        )
-        if hit is None:
-            upsert_lyrics(tid, status="missing", source="lrclib", error="not found")
+        try:
+            found = refresh_track_lyrics({**meta, "id": tid}, delay_sec=delay)
+        except (OSError, ValueError) as error:
+            console.print(f"[red]Не удалось обновить текст трека {tid}[/red] ({type(error).__name__})")
+            raise typer.Exit(1) from error
+        if not found:
             console.print("[yellow]Текст не найден[/yellow]")
             raise typer.Exit(2)
-        upsert_lyrics(
-            tid,
-            plain_lyrics=hit.get("plain_lyrics") or "",
-            synced_lyrics=hit.get("synced_lyrics") or "",
-            source=hit.get("source") or "lrclib",
-            source_id=hit.get("source_id") or "",
-            instrumental=bool(hit.get("instrumental")),
-            status="ready",
-        )
         stored = get_lyrics(tid)
         console.print(f"[green]OK[/green] track={tid} source={stored and stored.get('source')}")
         text = (stored or {}).get("plain_lyrics") or ""

@@ -511,26 +511,27 @@ func (e *Engine) Advance(sess *Session) int64 {
 	return nextID
 }
 
-func (e *Engine) PersistTaste(trackVec []float32, signed, alpha float64) {
+func (e *Engine) persistTaste(trackVec []float32, signed, alpha float64, daypart string) {
 	if signed <= 0 {
 		return
 	}
+	e.tasteWriteMu.Lock()
+	defer e.tasteWriteMu.Unlock()
+	defer e.persistTasteStateLocked(daypart)
 	blob := index.Float32Bytes(e.Taste.Get())
 	_ = e.Store.SaveProfile("global", blob)
 	_ = e.Store.PruneProfiles("global", 50)
 
-	dp := db.DayPart(time.Now().Hour())
-	defer e.persistTasteState(dp)
-	prev, err := e.Store.LatestProfile(dp)
+	prev, err := e.Store.LatestProfile(daypart)
 	if err != nil || len(prev) == 0 || len(trackVec) == 0 {
-		_ = e.Store.SaveProfile(dp, blob)
-		_ = e.Store.PruneProfiles(dp, 50)
+		_ = e.Store.SaveProfile(daypart, blob)
+		_ = e.Store.PruneProfiles(daypart, 50)
 		return
 	}
 	v := index.BytesToFloat32(prev)
 	if len(v) != len(trackVec) {
-		_ = e.Store.SaveProfile(dp, blob)
-		_ = e.Store.PruneProfiles(dp, 50)
+		_ = e.Store.SaveProfile(daypart, blob)
+		_ = e.Store.PruneProfiles(daypart, 50)
 		return
 	}
 	a := float32(alpha)
@@ -542,11 +543,17 @@ func (e *Engine) PersistTaste(trackVec []float32, signed, alpha float64) {
 		v[i] = (1-a)*v[i] + a*w*trackVec[i]
 	}
 	index.Normalize(v)
-	_ = e.Store.SaveProfile(dp, index.Float32Bytes(v))
-	_ = e.Store.PruneProfiles(dp, 50)
+	_ = e.Store.SaveProfile(daypart, index.Float32Bytes(v))
+	_ = e.Store.PruneProfiles(daypart, 50)
 }
 
 func (e *Engine) persistTasteState(daypart string) {
+	e.tasteWriteMu.Lock()
+	defer e.tasteWriteMu.Unlock()
+	e.persistTasteStateLocked(daypart)
+}
+
+func (e *Engine) persistTasteStateLocked(daypart string) {
 	if e.TasteState == nil {
 		return
 	}

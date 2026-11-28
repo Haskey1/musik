@@ -27,10 +27,11 @@ type Engine struct {
 	Observe func(string, time.Duration)
 	Warm    func([]int64)
 
-	sessionsMu  sync.RWMutex
-	sessions    map[string]*Session
-	transMu     sync.RWMutex
-	transitions map[int64]map[int64]float64
+	sessionsMu   sync.RWMutex
+	sessions     map[string]*Session
+	transMu      sync.RWMutex
+	transitions  map[int64]map[int64]float64
+	tasteWriteMu sync.Mutex
 }
 
 func New(cfg config.Config, store *db.Store, idx *index.Index, tp *taste.Profile, builder *queue.Builder) *Engine {

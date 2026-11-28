@@ -459,10 +459,16 @@ func TestRadioStartAssignsImpressionAndIdempotentLifecycle(t *testing.T) {
 		ImpressionID: session.CurrentItem.ImpressionID,
 		DurationSec:  &dur, ListenedSec: &listened, Reason: "completed",
 	}
+	var background []func()
+	engine.Enqueue = func(work func()) { background = append(background, work) }
 	first := engine.ApplyEvent(session, end)
 	if !first.OK || first.Ignored || first.NextID == 0 || first.NextID == endedTrack {
 		t.Fatalf("end=%+v", first)
 	}
+	if rows, err := engine.Store.LoadTasteCentroids(taste.CentroidAlgorithmVersion); err != nil || len(rows) != 0 {
+		t.Fatalf("centroids before background write=%d err=%v, want none", len(rows), err)
+	}
+	pending := len(background)
 	advanced := session.Current
 	retry = engine.ApplyEvent(session, end)
 	if !retry.Ignored || retry.NextID != advanced || session.Current != advanced {
@@ -473,6 +479,12 @@ func TestRadioStartAssignsImpressionAndIdempotentLifecycle(t *testing.T) {
 	closed := engine.ApplyEvent(session, second)
 	if !closed.Ignored || closed.IgnoreReason != "already_closed" || closed.NextID != advanced || session.Current != advanced {
 		t.Fatalf("second close should stay on %d: %+v current=%d", advanced, closed, session.Current)
+	}
+	if len(background) != pending {
+		t.Fatalf("retried end enqueued more writes: got %d, want %d", len(background), pending)
+	}
+	for _, work := range background {
+		work()
 	}
 	centroids, err := engine.Store.LoadTasteCentroids(taste.CentroidAlgorithmVersion)
 	if err != nil || len(centroids) != 1 {

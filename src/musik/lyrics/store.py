@@ -1,10 +1,14 @@
-"""Persist lyrics in SQLite."""
+"""Persist lyrics in the library database."""
 
 from __future__ import annotations
 
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from musik.db.schema import connect, utcnow
+
+LOOKUP_SOURCES = "lrclib+lyrics.ovh"
+MISS_RETRY_DAYS = 30
 
 
 def get_lyrics(track_id: int) -> dict[str, Any] | None:
@@ -51,6 +55,11 @@ def upsert_lyrics(
                 status = excluded.status,
                 error = excluded.error,
                 updated_at = excluded.updated_at
+            WHERE lyrics.status != 'ready' OR (
+                excluded.status = 'ready'
+                AND (lyrics.synced_lyrics = '' OR excluded.synced_lyrics != '')
+                AND (lyrics.plain_lyrics = '' OR excluded.plain_lyrics != '' OR excluded.synced_lyrics != '')
+            )
             """,
             {
                 "track_id": track_id, "plain_lyrics": plain_lyrics, "synced_lyrics": synced_lyrics,
@@ -67,11 +76,22 @@ def list_tracks_needing_lyrics(*, limit: int | None = None, force: bool = False)
         LEFT JOIN lyrics l ON l.track_id = t.id
         WHERE t.is_active = 1 AND COALESCE(t.is_duplicate_of, 0) = 0
     """
+    params: dict[str, Any] = {}
     if not force:
-        sql += " AND (l.track_id IS NULL OR l.status IN ('pending', 'failed', 'missing'))"
+        params["sources"] = LOOKUP_SOURCES
+        params["cutoff"] = (datetime.now(timezone.utc) - timedelta(days=MISS_RETRY_DAYS)).isoformat()
+        sql += """
+        AND (
+            l.track_id IS NULL OR l.status IN ('pending', 'failed')
+            OR (l.status = 'missing' AND (
+                COALESCE(l.source, '') != :sources OR l.updated_at < :cutoff
+            ))
+        )
+        """
     sql += " ORDER BY t.id"
     if limit is not None:
-        sql += f" LIMIT {int(limit)}"
+        sql += " LIMIT :limit"
+        params["limit"] = max(0, int(limit))
     with connect() as conn:
-        rows = conn.execute(sql).fetchall()
+        rows = conn.execute(sql, params).fetchall()
     return [dict(r) for r in rows]
