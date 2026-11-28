@@ -14,8 +14,6 @@ struct NowPlayingView: View {
 
     @State private var pane: Pane = .queue
     @State private var showEqualizer = false
-    /// A sideways swipe on the cover is in progress: no scrolling, no closing meanwhile.
-    @State private var swiping = false
     @GestureState private var draggingLyrics = false
     @State private var resumeLyricsAt: TimeInterval = 0
     @State private var followedLine: LyricsLineID?
@@ -48,7 +46,7 @@ struct NowPlayingView: View {
                                 // between tracks (waiting for the server) must not make it breathe
                                 .scaleEffect(coverActive ? 1 : 0.94)
                                 .animation(.spring(response: 0.4, dampingFraction: 0.8), value: coverActive)
-                                .swipeToSkip(threshold: 90, onSwipeDown: { dismiss() }) { swiping = $0 }
+                                .modifier(PlayerCoverSwipe(onDismiss: { dismiss() }))
                             titleBlock(track)
                             SeekBar()
                             transport
@@ -68,7 +66,6 @@ struct NowPlayingView: View {
                 }
                 .frame(width: geo.size.width)
                 .clipped()
-                .scrollDisabled(swiping)
                 .coordinateSpace(name: "playerScroll")
                 .simultaneousGesture(
                     DragGesture(minimumDistance: 12)
@@ -105,7 +102,6 @@ struct NowPlayingView: View {
         .tint(.white)
         .overlay(alignment: .top) { ToastView().padding(.top, 62) }
         .sheet(isPresented: $showEqualizer) { EqualizerView() }
-        .interactiveDismissDisabled(swiping)
     }
 
     /// Full size while playing, loading or waiting for the next track; smaller only when paused.

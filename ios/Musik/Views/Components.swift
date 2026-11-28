@@ -452,10 +452,8 @@ extension View {
     /// swipe stays horizontal (`onSwiping(true)` lets the screen freeze its scrolling and
     /// sheet dismissal meanwhile), a vertical one is left to scrolling and closing.
     /// `exclusive` keeps buttons under the finger from firing at the end of the swipe.
-    func swipeToSkip(threshold: CGFloat, exclusive: Bool = false, onSwipeDown: (() -> Void)? = nil,
-                     onSwiping: ((Bool) -> Void)? = nil) -> some View {
-        modifier(SwipeToSkip(threshold: threshold, exclusive: exclusive,
-                             onSwipeDown: onSwipeDown, onSwiping: onSwiping))
+    func swipeToSkip(threshold: CGFloat, exclusive: Bool = false) -> some View {
+        modifier(SwipeToSkip(threshold: threshold, exclusive: exclusive))
     }
 }
 
@@ -463,8 +461,6 @@ private struct SwipeToSkip: ViewModifier {
     @EnvironmentObject var player: PlayerController
     let threshold: CGFloat
     let exclusive: Bool
-    let onSwipeDown: (() -> Void)?
-    let onSwiping: ((Bool) -> Void)?
     @State private var dx: CGFloat = 0
     @GestureState private var axis: Axis?
 
@@ -489,10 +485,6 @@ private struct SwipeToSkip: ViewModifier {
                         Haptics.tap()
                         player.back()
                     }
-                } else if axis == .vertical,
-                          g.translation.height > 40,
-                          g.predictedEndTranslation.height > threshold {
-                    onSwipeDown?()
                 }
             }
     }
@@ -502,7 +494,6 @@ private struct SwipeToSkip: ViewModifier {
             .offset(x: dx)
             .opacity(1 - min(abs(dx) / (threshold * 4), 0.35))
             .onChange(of: axis) { axis in
-                onSwiping?(axis == .horizontal)
                 if axis == nil {
                     withAnimation(.spring(response: 0.35, dampingFraction: 0.75)) { dx = 0 }
                 }
