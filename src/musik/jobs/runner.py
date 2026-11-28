@@ -19,7 +19,9 @@ from musik.db.scoped_connection import profile_scope
 from musik.discover.albums import rebuild_discover_tips
 from musik.embed import embed_library
 from musik.index import assign_clusters
-from musik.jobs.queue import claim_next, fail_job, finish_job, update_job_progress
+from musik.jobs.queue import claim_next, defer_lyrics_job, fail_job, finish_job, update_job_progress
+from musik.lyrics.pipeline import refresh_track_lyrics
+from musik.lyrics.store import list_tracks_needing_lyrics
 from musik.scanner import scan_library
 
 log = logging.getLogger(__name__)
@@ -35,6 +37,7 @@ JOB_KINDS = frozenset(
         "mix_pack",
         "train_ranker",
         "artist_photos",
+        "lyrics",
     }
 )
 
@@ -249,6 +252,15 @@ def _process_job(job: dict[str, Any]) -> dict[str, Any]:
         return _run_train_ranker(payload)
     if kind == "artist_photos":
         return _run_artist_photos(payload)
+    if kind == "lyrics":
+        track_id = payload.get("track_id")
+        if type(track_id) is not int or track_id < 1:
+            raise ValueError("lyrics job requires a positive track_id")
+        tracks = list_tracks_needing_lyrics(track_id=track_id)
+        if not tracks:
+            return {"track_id": track_id, "status": "skipped"}
+        status = "ready" if refresh_track_lyrics(tracks[0], fallback_timeout=10.0) else "missing"
+        return {"track_id": track_id, "status": status}
     raise ValueError(f"unknown job kind: {kind}")
 
 
@@ -300,6 +312,16 @@ def run_one() -> dict[str, Any] | None:
         log.info("job #%s done", job_id)
         return {"id": job_id, "kind": kind, "status": "done", "result": result}
     except Exception as exc:
+        payload = job.get("payload") or {}
+        if (
+            kind == "lyrics"
+            and isinstance(exc, OSError)
+            and (not isinstance(exc, urllib.error.HTTPError) or exc.code == 429 or exc.code >= 500)
+            and not payload.get("retry")
+        ):
+            defer_lyrics_job(job_id, {**payload, "retry": True}, delay_sec=300)
+            log.warning("lyrics job #%s deferred after network error: %s", job_id, exc)
+            return {"id": job_id, "kind": kind, "status": "pending"}
         log.exception("job #%s failed", job_id)
         fail_job(job_id, str(exc))
         return {"id": job_id, "kind": kind, "status": "failed", "error": str(exc)}

@@ -6,7 +6,7 @@ from typing import Any
 import numpy as np
 from sqlalchemy import delete, func, select
 
-from musik.db.models import Feature, Genre, ScanState, Track, TrackGenre
+from musik.db.models import Feature, Genre, Job, ScanState, Track, TrackGenre
 from musik.db.schema import connect, init_db, utcnow
 
 
@@ -75,7 +75,7 @@ def set_tag_schema_version(version: int) -> None:
             state.value = str(version)
 
 
-def upsert_track(data: dict[str, Any]) -> int:
+def upsert_track(data: dict[str, Any], *, queue_lyrics: bool = False) -> int:
     """Insert or update a catalog track through its SQLAlchemy mapping."""
     now = utcnow()
     fields = (
@@ -95,6 +95,13 @@ def upsert_track(data: dict[str, Any]) -> int:
             )
             session.add(track)
             session.flush()
+            if queue_lyrics:
+                # Commit the lookup with the new catalog row so a worker
+                # restart between scans cannot lose the request.
+                session.add(Job(
+                    kind="lyrics", status="pending", payload_json=json.dumps({"track_id": track.id}),
+                    created_at=now, updated_at=now,
+                ))
         else:
             for name, value in values.items():
                 setattr(track, name, value)

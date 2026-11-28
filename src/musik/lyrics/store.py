@@ -69,7 +69,9 @@ def upsert_lyrics(
         )
 
 
-def list_tracks_needing_lyrics(*, limit: int | None = None, force: bool = False) -> list[dict[str, Any]]:
+def list_tracks_needing_lyrics(
+    *, limit: int | None = None, force: bool = False, track_id: int | None = None
+) -> list[dict[str, Any]]:
     sql = """
         SELECT t.id, t.artist, t.title, t.album, t.duration
         FROM tracks t
@@ -77,6 +79,9 @@ def list_tracks_needing_lyrics(*, limit: int | None = None, force: bool = False)
         WHERE t.is_active = 1 AND COALESCE(t.is_duplicate_of, 0) = 0
     """
     params: dict[str, Any] = {}
+    if track_id is not None:
+        sql += " AND t.id = :track_id"
+        params["track_id"] = track_id
     if not force:
         params["sources"] = LOOKUP_SOURCES
         params["cutoff"] = (datetime.now(timezone.utc) - timedelta(days=MISS_RETRY_DAYS)).isoformat()

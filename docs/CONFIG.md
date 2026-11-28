@@ -140,6 +140,7 @@ Redirect URI клиента: `<MUSIK_PUBLIC_BASE_URL>/api/auth/oidc/default/call
 | `MUSIK_NIGHTLY_MIXES_TIMEZONE` | `UTC` в Compose | IANA-зона, например `Europe/Moscow`. |
 | `MUSIK_WATCH_DEBOUNCE_SEC`, `MUSIK_WATCH_CLUSTERS`, `MUSIK_WATCH_MIXES` | 45, 1, 1 | Для `musik watch`: пауза после изменений в папке и что пересчитывать. |
 | `MUSIK_WORKER_JOB_KINDS` | все | Виды заданий этого воркера, JSON-список, например `["embed","full_rescan"]`, если работают несколько воркеров (отдельный GPU). |
+| `MUSIK_LYRICS_ON_SCAN` | 1 | Ставить поиск текста в очередь при первой записи трека в каталог. Тексты загружаются из LRCLIB и lyrics.ovh. При раздельных воркерах один из них должен принимать задания `lyrics`. |
 
 ## Пример: один владелец, SQLite
 

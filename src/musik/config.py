@@ -42,6 +42,7 @@ class Settings(BaseSettings):
     worker_poll_sec: float = 5.0
     # None accepts all jobs. Separate CPU/GPU consumers can use disjoint lists.
     worker_job_kinds: tuple[str, ...] | None = None
+    lyrics_on_scan: bool = True
     # Rebuild all recommendation shelves once per night. "local" uses the
     # worker host/container timezone; an IANA name (e.g. Europe/Moscow) is safer
     # for containers whose system timezone is UTC.

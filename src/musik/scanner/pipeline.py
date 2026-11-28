@@ -238,7 +238,7 @@ def scan_library(
                 bpm = payload.pop("bpm", None)
                 key_name = payload.pop("key_name", None)
                 mode = payload.pop("mode", None)
-                tid = upsert_track(payload)
+                tid = upsert_track(payload, queue_lyrics=settings.lyrics_on_scan)
                 set_genres(tid, genres)
                 if extract_audio:
                     update_audio_scalars(

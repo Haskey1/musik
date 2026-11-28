@@ -6,14 +6,14 @@ import urllib.parse
 import urllib.request
 
 
-def fetch_plain_lyrics(*, artist: str, title: str) -> str | None:
+def fetch_plain_lyrics(*, artist: str, title: str, timeout: float = 5.0) -> str | None:
     path = "/".join(urllib.parse.quote(part, safe="") for part in (artist, title))
     request = urllib.request.Request(
         f"https://api.lyrics.ovh/v1/{path}",
         headers={"User-Agent": "musik/0.1.0 (self-hosted)", "Accept": "application/json"},
     )
     try:
-        with urllib.request.urlopen(request, timeout=5.0) as response:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
             payload = json.load(response)
     except urllib.error.HTTPError as error:
         if error.code != 404:

@@ -27,7 +27,9 @@ class LyricsResult:
     errors: list[str] = field(default_factory=list)
 
 
-def refresh_track_lyrics(track: dict[str, Any], *, delay_sec: float = 0.7) -> bool:
+def refresh_track_lyrics(
+    track: dict[str, Any], *, delay_sec: float = 0.7, fallback_timeout: float = 5.0
+) -> bool:
     track_id = int(track["id"])
     artist = (track.get("artist") or "").strip()
     title = (track.get("title") or "").strip()
@@ -53,7 +55,7 @@ def refresh_track_lyrics(track: dict[str, Any], *, delay_sec: float = 0.7) -> bo
     if hit is not None:
         upsert_lyrics(track_id, **hit)
         return True
-    plain = fetch_plain_lyrics(artist=artist, title=title)
+    plain = fetch_plain_lyrics(artist=artist, title=title, timeout=fallback_timeout)
     if plain:
         upsert_lyrics(track_id, plain_lyrics=plain, source="lyrics.ovh")
         return True

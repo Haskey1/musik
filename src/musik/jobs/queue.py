@@ -7,7 +7,7 @@ import logging
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from sqlalchemy import select, update
+from sqlalchemy import case, or_, select, update
 
 from musik.db.schema import connect, row_to_dict, utcnow
 from musik.db.models import Job
@@ -76,14 +76,18 @@ def enqueue_job_once(
 def claim_next(*, kinds: tuple[str, ...] | None = None) -> dict[str, Any] | None:
     now = utcnow()
     with connect() as conn:
-        pending = select(Job.id).where(Job.status == "pending")
+        pending = select(Job.id).where(
+            Job.status == "pending",
+            or_(Job.kind != "lyrics", Job.updated_at <= now),
+        )
         if kinds is not None:
             pending = pending.where(Job.kind.in_(kinds))
         # PostgreSQL skips rows another worker is claiming instead of waiting
         # for it and then matching nothing; SQLite ignores the lock clause and
         # serializes claims with its IMMEDIATE write transaction.
+        # Network lookups yield to catalog and playback preparation jobs.
         next_id = (
-            pending.order_by(Job.id).limit(1)
+            pending.order_by(case((Job.kind == "lyrics", 1), else_=0), Job.id).limit(1)
             .with_for_update(skip_locked=True).scalar_subquery()
         )
         statement = (
@@ -92,6 +96,18 @@ def claim_next(*, kinds: tuple[str, ...] | None = None) -> dict[str, Any] | None
         )
         job = conn.session.execute(statement).scalar_one_or_none()
         return _job_row(_job_mapping(job)) if job is not None else None
+
+
+def defer_lyrics_job(job_id: int, payload: dict[str, Any], *, delay_sec: int) -> None:
+    # For a pending lyrics retry, updated_at marks when it can be claimed.
+    ready_at = datetime.now(timezone.utc) + timedelta(seconds=delay_sec)
+    with connect() as conn:
+        conn.session.execute(
+            update(Job).where(Job.id == job_id, Job.kind == "lyrics", Job.status == "running").values(
+                status="pending", payload_json=json.dumps(payload), result_json=None,
+                updated_at=ready_at.isoformat(),
+            )
+        )
 
 
 def recover_stale_running(*, max_age: timedelta = STALE_RUNNING_AFTER) -> list[dict[str, Any]]:
