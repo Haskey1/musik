@@ -71,7 +71,7 @@ private struct CoverPanSurface: UIViewRepresentable {
             return nil
         }
 
-        func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
             guard let pan = gestureRecognizer as? UIPanGestureRecognizer else { return false }
             let velocity = pan.velocity(in: window)
             let movement = velocity == .zero ? pan.translation(in: window) : velocity
