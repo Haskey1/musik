@@ -175,6 +175,9 @@ JSON, кроме стрима, обложек, фото и `POST /api/library/up
 | GET | `/api/later` | «потом» |
 | POST | `/api/later` | `{track_id}` |
 | DELETE | `/api/later` | `{track_id}` |
+| GET | `/api/censored-tracks` | Общий список для всех авторизованных пользователей, новые отметки первыми. Ответ `{tracks: [{track_id, artist, title}]}` |
+| POST | `/api/censored-tracks` | `{track_id}` добавляет отметку без дублей. Ответ `{ok: true}`, для отсутствующего в каталоге трека — 404 |
+| DELETE | `/api/censored-tracks` | `{track_id}` удаляет отметку. Ответ `{ok: true, removed}`, где `removed` показывает, была ли отметка |
 | GET | `/api/favorites` | треки, артисты, альбомы |
 | POST | `/api/favorites` | добавить. `{type: track\|artist\|album, track_id?, artist?, album?}` |
 | DELETE | `/api/favorites` | убрать, то же тело |

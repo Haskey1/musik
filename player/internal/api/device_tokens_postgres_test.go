@@ -139,6 +139,16 @@ func TestPostgresDeviceTokenPreservesLegacyMobileRequestsWhenConfigured(t *testi
 	}
 	check(call(http.MethodGet, "/api/favorites", "", "", "", tokenResponse.Token), http.StatusOK)
 
+	const censoredPath = "/api/censored-tracks"
+	mark := `{"track_id":` + strconv.FormatInt(trackID, 10) + `}`
+	check(call(http.MethodPost, censoredPath, mark, "", "", tokenResponse.Token), http.StatusOK)
+	check(call(http.MethodPost, censoredPath, mark, "", "", tokenResponse.Token), http.StatusOK)
+	marks, err := store.CensoredTracks()
+	if err != nil || len(marks) != 1 || marks[0].TrackID != trackID {
+		t.Fatalf("censored tracks=%v err=%v", marks, err)
+	}
+	check(call(http.MethodDelete, censoredPath, mark, "", "", tokenResponse.Token), http.StatusOK)
+
 	streamRequest := httptest.NewRequest(http.MethodGet, "https://musik.test/api/stream/"+strconv.FormatInt(trackID, 10), nil)
 	streamRequest.Header.Set("Authorization", "Bearer "+tokenResponse.Token)
 	streamRequest.Header.Set("Range", "bytes=2-5")

@@ -15,6 +15,7 @@ struct DownloadsView: View {
                     .foregroundStyle(Theme.muted)
                     .listRowBackground(Color.clear)
                     .listRowSeparator(.hidden)
+                    .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 0, trailing: 16))
             }
             if !player.networkUp || app.offlineLaunch {
                 Label("Нет связи — доступны только сохранённые треки", systemImage: "wifi.slash")
@@ -70,9 +71,17 @@ struct DownloadsView: View {
         .resetScrollOnReselect(tab: 2)
         .scrollContentBackground(.hidden)
         .background(Theme.backdrop)
-        .toolbarBackground(Theme.background, for: .navigationBar)
-        .toolbarBackground(.visible, for: .navigationBar)
+        .toolbarBackground(.hidden, for: .navigationBar)
         .navigationTitle("Сохранённые")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .navigationBarTrailing) {
+                NavigationLink(value: Route.savedSearch) {
+                    Label("Поиск в сохранённых", systemImage: "magnifyingglass")
+                        .labelStyle(.iconOnly)
+                }
+            }
+        }
     }
 
     private func play(_ items: [SavedTrack], at index: Int, shuffle: Bool) {

@@ -157,6 +157,33 @@ func TestMultiUserDeviceTokensPreserveLegacyBearerContractAndScope(t *testing.T)
 		t.Fatalf("tablet response=%s err=%v", tabletCreated.Body.String(), err)
 	}
 
+	const censoredPath = "/api/censored-tracks"
+	const censoredTrack = `{"track_id":11}`
+	check(call(http.MethodGet, censoredPath, "", "", "", ""), http.StatusUnauthorized)
+	check(call(http.MethodPost, censoredPath, censoredTrack, cookieA, "", ""), http.StatusForbidden)
+	check(call(http.MethodPost, censoredPath, `{"track_id":-1}`, "", "", phone.Token), http.StatusBadRequest)
+	check(call(http.MethodPost, censoredPath, `{"track_id":999}`, "", "", phone.Token), http.StatusNotFound)
+	check(call(http.MethodPost, censoredPath, censoredTrack, "", "", phone.Token), http.StatusOK)
+	check(call(http.MethodPost, censoredPath, censoredTrack, "", "", tablet.Token), http.StatusOK)
+	sharedList := call(http.MethodGet, censoredPath, "", cookieB, "", "")
+	check(sharedList, http.StatusOK)
+	var marks struct {
+		Tracks []db.CensoredTrack `json:"tracks"`
+	}
+	if err := json.Unmarshal(sharedList.Body.Bytes(), &marks); err != nil || len(marks.Tracks) != 1 || marks.Tracks[0].TrackID != 11 {
+		t.Fatalf("shared list=%s err=%v", sharedList.Body.String(), err)
+	}
+	deleted := call(http.MethodDelete, censoredPath, censoredTrack, cookieB, csrfB, "")
+	check(deleted, http.StatusOK)
+	if strings.TrimSpace(deleted.Body.String()) != `{"ok":true,"removed":true}` {
+		t.Fatalf("delete mark=%s", deleted.Body.String())
+	}
+	emptyList := call(http.MethodGet, censoredPath, "", "", "", phone.Token)
+	check(emptyList, http.StatusOK)
+	if strings.TrimSpace(emptyList.Body.String()) != `{"tracks":[]}` {
+		t.Fatalf("empty shared list=%s", emptyList.Body.String())
+	}
+
 	listed := call(http.MethodGet, "/api/account/device-tokens", "", cookieA, "", "")
 	check(listed, http.StatusOK)
 	if strings.Contains(listed.Body.String(), phone.Token) || strings.Contains(listed.Body.String(), tablet.Token) || strings.Contains(listed.Body.String(), "secret_hash") {

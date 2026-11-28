@@ -193,6 +193,10 @@ extension APIClient {
         _ = try await send("POST", "/api/later", body: ["track_id": trackId])
     }
 
+    func addCensoredTrack(trackId: Int) async throws {
+        _ = try await send("POST", "/api/censored-tracks", body: ["track_id": trackId])
+    }
+
     // Jobs
     func enqueueJob(_ kind: String) async throws -> Int? {
         let ref: JobRef = try await post("/api/jobs/\(kind)")

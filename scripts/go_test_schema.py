@@ -26,10 +26,14 @@ CREATED_AT = "2026-10-03T12:35:55.034610+00:00"
 
 def generate() -> str:
     from musik.db.migrations import migrate_database
+    from musik.db.orm import engine_for
 
     with tempfile.TemporaryDirectory() as directory:
         path = Path(directory) / "fixture.sqlite"
-        migrate_database(None, path)
+        try:
+            migrate_database(None, path)
+        finally:
+            engine_for(None, path).dispose()
         conn = sqlite3.connect(path)
         try:
             owner = conn.execute(

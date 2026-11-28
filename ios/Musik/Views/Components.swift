@@ -7,6 +7,7 @@ enum Route: Hashable {
     case artist(String)
     case album(artist: String?, album: String)
     case search
+    case savedSearch
     case profile(ProfileSection)
 }
 
@@ -17,6 +18,7 @@ extension View {
             case .artist(let name): ArtistDetailView(artist: name).miniPlayerSpace()
             case .album(let artist, let album): AlbumDetailView(artist: artist, album: album).miniPlayerSpace()
             case .search: SearchView().miniPlayerSpace()
+            case .savedSearch: SearchView(savedOnly: true).miniPlayerSpace()
             case .profile(let section): ProfileSectionView(section: section).miniPlayerSpace()
             }
         }
@@ -450,9 +452,10 @@ extension View {
     /// swipe stays horizontal (`onSwiping(true)` lets the screen freeze its scrolling and
     /// sheet dismissal meanwhile), a vertical one is left to scrolling and closing.
     /// `exclusive` keeps buttons under the finger from firing at the end of the swipe.
-    func swipeToSkip(threshold: CGFloat, exclusive: Bool = false,
+    func swipeToSkip(threshold: CGFloat, exclusive: Bool = false, onSwipeDown: (() -> Void)? = nil,
                      onSwiping: ((Bool) -> Void)? = nil) -> some View {
-        modifier(SwipeToSkip(threshold: threshold, exclusive: exclusive, onSwiping: onSwiping))
+        modifier(SwipeToSkip(threshold: threshold, exclusive: exclusive,
+                             onSwipeDown: onSwipeDown, onSwiping: onSwiping))
     }
 }
 
@@ -460,17 +463,19 @@ private struct SwipeToSkip: ViewModifier {
     @EnvironmentObject var player: PlayerController
     let threshold: CGFloat
     let exclusive: Bool
+    let onSwipeDown: (() -> Void)?
     let onSwiping: ((Bool) -> Void)?
     @State private var dx: CGFloat = 0
-    @State private var axis: Axis?
+    @GestureState private var axis: Axis?
 
     private var drag: some Gesture {
-        DragGesture(minimumDistance: 14)
-            .onChanged { g in
+        DragGesture(minimumDistance: 14, coordinateSpace: .global)
+            .updating($axis) { g, axis, _ in
                 if axis == nil {
                     axis = abs(g.translation.width) > abs(g.translation.height) ? .horizontal : .vertical
-                    if axis == .horizontal { onSwiping?(true) }
                 }
+            }
+            .onChanged { g in
                 guard axis == .horizontal else { return }
                 dx = g.translation.width * 0.6
             }
@@ -484,10 +489,11 @@ private struct SwipeToSkip: ViewModifier {
                         Haptics.tap()
                         player.back()
                     }
-                    onSwiping?(false)
+                } else if axis == .vertical,
+                          g.translation.height > 40,
+                          g.predictedEndTranslation.height > threshold {
+                    onSwipeDown?()
                 }
-                axis = nil
-                withAnimation(.spring(response: 0.35, dampingFraction: 0.75)) { dx = 0 }
             }
     }
 
@@ -495,6 +501,12 @@ private struct SwipeToSkip: ViewModifier {
         let moved = content
             .offset(x: dx)
             .opacity(1 - min(abs(dx) / (threshold * 4), 0.35))
+            .onChange(of: axis) { axis in
+                onSwiping?(axis == .horizontal)
+                if axis == nil {
+                    withAnimation(.spring(response: 0.35, dampingFraction: 0.75)) { dx = 0 }
+                }
+            }
         if exclusive {
             moved.highPriorityGesture(drag)
         } else {

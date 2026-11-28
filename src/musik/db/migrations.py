@@ -752,6 +752,18 @@ def _local_passwords(conn: sqlite3.Connection) -> None:
     _add_column(conn, "external_identities", "password_hash TEXT")
 
 
+CENSORED_TRACKS_DDL = """
+CREATE TABLE IF NOT EXISTS censored_tracks (
+    track_id INTEGER NOT NULL PRIMARY KEY REFERENCES tracks(id) ON DELETE CASCADE,
+    added_at TEXT NOT NULL
+)
+"""
+
+
+def _censored_tracks(conn: sqlite3.Connection) -> None:
+    conn.execute(CENSORED_TRACKS_DDL)
+
+
 MIGRATIONS = (
     Migration(1, "baseline", _baseline),
     Migration(2, "future_data_foundation", _future_data_foundation),
@@ -767,6 +779,7 @@ MIGRATIONS = (
     Migration(12, "profile_ownership", _profile_ownership),
     Migration(13, "device_tokens_and_admin_guard", _device_tokens),
     Migration(14, "local_passwords", _local_passwords),
+    Migration(15, "censored_tracks", _censored_tracks),
 )
 LATEST_SCHEMA_VERSION = MIGRATIONS[-1].version
 

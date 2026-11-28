@@ -16,6 +16,9 @@ struct NowPlayingView: View {
     @State private var showEqualizer = false
     /// A sideways swipe on the cover is in progress: no scrolling, no closing meanwhile.
     @State private var swiping = false
+    @GestureState private var draggingLyrics = false
+    @State private var resumeLyricsAt: TimeInterval = 0
+    @State private var followedLine: LyricsLineID?
 
     var body: some View {
         ZStack {
@@ -26,8 +29,9 @@ struct NowPlayingView: View {
                 ScrollView {
                     VStack(spacing: 20) {
                         PlayerScreenLayout(viewportHeight: geo.size.height) {
-                            topBar {
+                            topBar(track) {
                                 pane = .lyrics
+                                followedLine = nil
                                 withAnimation(.easeInOut(duration: 0.35)) {
                                     scroller.scrollTo("pane", anchor: .top)
                                 }
@@ -44,7 +48,7 @@ struct NowPlayingView: View {
                                 // between tracks (waiting for the server) must not make it breathe
                                 .scaleEffect(coverActive ? 1 : 0.94)
                                 .animation(.spring(response: 0.4, dampingFraction: 0.8), value: coverActive)
-                                .swipeToSkip(threshold: 90) { swiping = $0 }
+                                .swipeToSkip(threshold: 90, onSwipeDown: { dismiss() }) { swiping = $0 }
                             titleBlock(track)
                             SeekBar()
                             transport
@@ -54,7 +58,7 @@ struct NowPlayingView: View {
                         VStack(spacing: 14) {
                             switch pane {
                             case .queue: upNext
-                            case .lyrics: LyricsView(trackId: track.id)
+                            case .lyrics: LyricsView(trackId: track.id).id(track.id)
                             }
                         }
                         .id("pane")
@@ -65,6 +69,26 @@ struct NowPlayingView: View {
                 .frame(width: geo.size.width)
                 .clipped()
                 .scrollDisabled(swiping)
+                .coordinateSpace(name: "playerScroll")
+                .simultaneousGesture(
+                    DragGesture(minimumDistance: 12)
+                        .updating($draggingLyrics) { _, dragging, _ in dragging = true },
+                    including: pane == .lyrics ? .all : .subviews
+                )
+                .onChange(of: draggingLyrics) { dragging in
+                    if !dragging { resumeLyricsAt = ProcessInfo.processInfo.systemUptime + 3 }
+                }
+                .onPreferenceChange(ActiveLyricsLine.self) { line in
+                    guard let line, pane == .lyrics, line.id.trackId == track.id,
+                          line.id != followedLine else { return }
+                    followedLine = line.id
+                    guard !draggingLyrics, ProcessInfo.processInfo.systemUptime >= resumeLyricsAt,
+                          line.frame.maxY >= geo.size.height * 0.8 || line.frame.minY < 12
+                    else { return }
+                    withAnimation(.easeInOut(duration: 0.35)) {
+                        scroller.scrollTo(line.id, anchor: .center)
+                    }
+                }
                 }
                 }
             } else {
@@ -89,13 +113,15 @@ struct NowPlayingView: View {
 
     // MARK: Parts
 
-    private func topBar(onLyrics: @escaping () -> Void, onQueue: @escaping () -> Void) -> some View {
+    private func topBar(_ track: Track, onLyrics: @escaping () -> Void, onQueue: @escaping () -> Void) -> some View {
         HStack {
             Button { dismiss() } label: {
                 Image(systemName: "chevron.down").font(.title3.weight(.semibold))
                     .frame(width: 44, height: 44)
             }
             .accessibilityLabel("Свернуть плеер")
+            CensoredTrackButton(trackId: track.id)
+                .id(track.id)
             Spacer()
             if let track = player.current {
                 if let url = app.shareURL(track: track) {
@@ -374,6 +400,36 @@ struct NowPlayingView: View {
     }
 }
 
+private struct CensoredTrackButton: View {
+    @EnvironmentObject var app: AppState
+    @EnvironmentObject var player: PlayerController
+    let trackId: Int
+
+    @State private var submitting = false
+
+    var body: some View {
+        Button {
+            submitting = true
+            Haptics.tap()
+            Task {
+                defer { submitting = false }
+                do {
+                    try await app.api.addCensoredTrack(trackId: trackId)
+                    app.show("Трек добавлен в список /censored")
+                } catch {
+                    app.show(error)
+                }
+            }
+        } label: {
+            Image(systemName: "exclamationmark.bubble")
+                .font(.title3)
+                .frame(width: 44, height: 44)
+        }
+        .disabled(submitting || !player.networkUp || app.offlineLaunch)
+        .accessibilityLabel("Трек с цензурой")
+    }
+}
+
 private struct QueueRow: View {
     let item: QueueItem
     let action: () -> Void
@@ -459,6 +515,24 @@ private struct SeekBar: View {
     }
 }
 
+private struct LyricsLineID: Hashable {
+    let trackId: Int
+    let index: Int
+}
+
+private struct ActiveLyricsLine: PreferenceKey {
+    struct Value: Equatable {
+        let id: LyricsLineID
+        let frame: CGRect
+    }
+
+    static var defaultValue: Value? { nil }
+
+    static func reduce(value: inout Value?, nextValue: () -> Value?) {
+        value = nextValue() ?? value
+    }
+}
+
 /// Plain or time-synced (LRC) lyrics; the synced line under the playhead is highlighted.
 struct LyricsView: View {
     @EnvironmentObject var app: AppState
@@ -477,10 +551,24 @@ struct LyricsView: View {
             } else if !lines.isEmpty {
                 let active = activeIndex
                 ForEach(Array(lines.enumerated()), id: \.offset) { i, line in
+                    let id = LyricsLineID(trackId: trackId, index: i)
                     Text(line.text.isEmpty ? "♪" : line.text)
-                        .font(.title3.weight(i == active ? .bold : .regular))
-                        .foregroundStyle(i == active ? Color.white : Color.white.opacity(0.7))
+                        .font(.title3.weight(.semibold))
+                        .foregroundStyle(.white)
+                        .opacity(i == active ? 1 : 0.62)
+                        .scaleEffect(i == active ? 1.025 : 1, anchor: .leading)
+                        .animation(.easeInOut(duration: 0.25), value: i == active)
                         .onTapGesture { player.seek(to: line.time) }
+                        .background {
+                            if i == active {
+                                GeometryReader { geo in
+                                    Color.clear.preference(key: ActiveLyricsLine.self, value: .init(
+                                        id: id, frame: geo.frame(in: .named("playerScroll"))
+                                    ))
+                                }
+                            }
+                        }
+                        .id(id)
                 }
             } else if let plain = lyrics?.plainLyrics.nonEmpty {
                 Text(plain).font(.body).foregroundStyle(Color.primary.opacity(0.9))
@@ -499,7 +587,9 @@ struct LyricsView: View {
 
     private func load() async {
         loading = true
-        lyrics = try? await app.api.lyrics(trackId: trackId)
+        let result = try? await app.api.lyrics(trackId: trackId)
+        guard !Task.isCancelled else { return }
+        lyrics = result
         lines = Self.parseLRC(lyrics?.syncedLyrics ?? "")
         loading = false
     }

@@ -17,7 +17,6 @@ struct HomeView: View {
     @State private var maturity: String?
     @State private var loaded = false
     @State private var refreshingMixes = false
-    @State private var showSearch = false
     @State private var recapAvailability: RecapAvailability?
     @State private var showRecap = false
 
@@ -46,17 +45,6 @@ struct HomeView: View {
             Task { await loadRecapAvailability() }
         }) { YearRecapView() }
         .navigationBarHidden(true)
-        .sheet(isPresented: $showSearch) {
-            NavigationStack {
-                SearchView()
-                    .withRoutes()
-                    .toolbar {
-                        ToolbarItem(placement: .navigationBarTrailing) {
-                            Button("Готово") { showSearch = false }
-                        }
-                    }
-            }
-        }
         // No navigation bar here, so give the status bar its own backdrop:
         // otherwise shelf titles scroll right under the clock.
     }
@@ -81,7 +69,7 @@ struct HomeView: View {
                         .foregroundStyle(Theme.muted)
                 }
                 Spacer()
-                Button { showSearch = true } label: {
+                NavigationLink(value: Route.search) {
                     Image(systemName: "magnifyingglass")
                         .font(.system(size: 18, weight: .semibold))
                         .foregroundStyle(Color.white)

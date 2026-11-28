@@ -975,6 +975,81 @@ paths:
       responses:
         '200':
           description: Removed track
+  /api/censored-tracks:
+    get:
+      summary: List tracks marked as censored in the shared catalog
+      responses:
+        '200':
+          description: Marked tracks, newest first
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [tracks]
+                properties:
+                  tracks:
+                    type: array
+                    items:
+                      type: object
+                      required: [track_id, artist, title]
+                      properties:
+                        track_id:
+                          type: integer
+                          format: int64
+                        artist:
+                          type: string
+                        title:
+                          type: string
+    post:
+      summary: Mark a track as censored for all users
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [track_id]
+              properties:
+                track_id:
+                  type: integer
+                  format: int64
+                  minimum: 1
+      responses:
+        '200':
+          description: Track marked or already marked
+        '400':
+          description: Invalid track ID
+        '404':
+          description: Track not in the catalog
+    delete:
+      summary: Remove a censored track mark for all users
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [track_id]
+              properties:
+                track_id:
+                  type: integer
+                  format: int64
+                  minimum: 1
+      responses:
+        '200':
+          description: Removed the mark if present
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, removed]
+                properties:
+                  ok:
+                    type: boolean
+                  removed:
+                    type: boolean
+        '400':
+          description: Invalid track ID
   /api/similar/artists:
     get:
       summary: Similar artists

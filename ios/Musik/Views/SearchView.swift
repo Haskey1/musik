@@ -5,6 +5,9 @@ import SwiftUI
 struct SearchView: View {
     @EnvironmentObject var app: AppState
     @EnvironmentObject var player: PlayerController
+    @EnvironmentObject var offline: OfflineStore
+
+    var savedOnly = false
 
     @State private var query = ""
     @State private var tracks: [Track] = []
@@ -21,7 +24,8 @@ struct SearchView: View {
         let words = Self.words(query)
         let foundArtists = words.isEmpty ? [] : artists.filter { Self.hit(words, [$0.artist]) }
         let foundAlbums = words.isEmpty ? [] : albums.filter { Self.hit(words, [$0.album, $0.artist ?? ""]) }
-        let foundTracks = words.isEmpty ? [] : tracks.filter {
+        let source = savedOnly ? offline.savedTracks.map(\.track) : tracks
+        let foundTracks = words.isEmpty ? [] : source.filter {
             Self.hit(words, [$0.title ?? "", $0.artist ?? "", $0.album ?? "", ($0.artists ?? []).joined(separator: " ")])
         }
 
@@ -30,10 +34,10 @@ struct SearchView: View {
                 .listRowBackground(Color.clear)
                 .listRowSeparator(.hidden)
 
-            if !loaded {
+            if !loaded && !savedOnly {
                 ProgressView().frame(maxWidth: .infinity).listRowBackground(Color.clear)
             } else if words.isEmpty {
-                EmptyHint(text: "Ищи по трекам, артистам и альбомам сразу")
+                EmptyHint(text: savedOnly ? "Ищи по сохранённым трекам" : "Ищи по трекам, артистам и альбомам сразу")
                     .listRowBackground(Color.clear)
             } else if foundArtists.isEmpty && foundAlbums.isEmpty && foundTracks.isEmpty {
                 EmptyHint(text: "Ничего не найдено").listRowBackground(Color.clear)
@@ -55,7 +59,7 @@ struct SearchView: View {
                 Section {
                     let shown = limited(foundTracks, "tracks")
                     ForEach(Array(shown.enumerated()), id: \.element.id) { i, t in
-                        TrackRow(track: t) { play(shown, at: i) }
+                        TrackRow(track: t) { play(savedOnly ? foundTracks : shown, at: i) }
                             .listRowBackground(Color.clear)
                     }
                     more(foundTracks.count, key: "tracks")
@@ -85,7 +89,7 @@ struct SearchView: View {
     private var field: some View {
         HStack(spacing: 8) {
             Image(systemName: "magnifyingglass").foregroundStyle(Theme.muted)
-            TextField("Треки, артисты, альбомы", text: $query)
+            TextField(savedOnly ? "Сохранённые треки" : "Треки, артисты, альбомы", text: $query)
                 .focused($focused)
                 .submitLabel(.search)
                 .autocorrectionDisabled()
@@ -133,12 +137,17 @@ struct SearchView: View {
     // MARK: Data
 
     private func play(_ list: [Track], at index: Int) {
+        focused = false
+        if savedOnly {
+            player.playOffline(list, startAt: index)
+            return
+        }
         let window = list[index..<min(list.count, index + 500)]
         player.play(["track_ids": window.map(\.id), "name": "Поиск: \(query)"])
     }
 
     private func load() async {
-        guard !loaded else { return }
+        guard !savedOnly, !loaded else { return }
         let api = app.api
         async let t = try? api.library()
         async let al = try? api.albums()

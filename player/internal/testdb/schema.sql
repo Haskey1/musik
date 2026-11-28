@@ -6,7 +6,7 @@ CREATE TABLE alembic_version (
 	version_num VARCHAR(32) NOT NULL,
 	CONSTRAINT alembic_version_pkc PRIMARY KEY (version_num)
 );
-INSERT INTO "alembic_version" VALUES('musik_14');
+INSERT INTO "alembic_version" VALUES('musik_15');
 CREATE TABLE artist_photos (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             name_key TEXT NOT NULL UNIQUE,
@@ -31,6 +31,10 @@ CREATE TABLE auth_sessions (
     revoked_at        TEXT,
     FOREIGN KEY (active_profile_id, user_id)
         REFERENCES profiles(id, owner_user_id)
+);
+CREATE TABLE censored_tracks (
+    track_id INTEGER NOT NULL PRIMARY KEY REFERENCES tracks(id) ON DELETE CASCADE,
+    added_at TEXT NOT NULL
 );
 CREATE TABLE "custom_tags" (profile_id TEXT NOT NULL DEFAULT '8458c014-517b-401b-93de-54c6ab327596' REFERENCES profiles(id),
 tag_id      TEXT PRIMARY KEY,
@@ -751,4 +755,4 @@ INSERT INTO "sqlite_sequence" VALUES('recommendation_impressions',0);
 INSERT INTO "sqlite_sequence" VALUES('user_profile_snapshots',0);
 COMMIT;
 PRAGMA foreign_keys = ON;
-PRAGMA user_version = 14;
+PRAGMA user_version = 15;
