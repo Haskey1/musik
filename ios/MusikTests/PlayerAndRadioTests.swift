@@ -1,3 +1,4 @@
+import AVFoundation
 import UIKit
 import XCTest
 @testable import Musik
@@ -62,5 +63,40 @@ final class PlayerAndRadioTests: XCTestCase {
         XCTAssertGreaterThan(firstFrameAfter.bass, accent.bass * 0.8)
         XCTAssertLessThan(settled.bass, 0.02)
         XCTAssertLessThan(settled.level, 0.02)
+    }
+
+    func testRecapLightFollowsClipTimeAndSeparatesBassFromLoudness() throws {
+        let sampleRate = 24_000.0
+        let length = AVAudioFrameCount(sampleRate * 2.6)
+        let format = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: sampleRate, channels: 1))
+        let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: length))
+        buffer.frameLength = length
+        let samples = try XCTUnwrap(buffer.floatChannelData)[0]
+        for frame in 0..<Int(length) {
+            let time = Double(frame) / sampleRate
+            let frequency: Double
+            switch time {
+            case 0.5..<1.05: frequency = 60
+            case 1.4..<2.0: frequency = 1_800
+            default: frequency = 0
+            }
+            samples[frame] = Float(0.25 * sin(2 * .pi * frequency * time))
+        }
+
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".caf")
+        defer { try? FileManager.default.removeItem(at: url) }
+        do {
+            let output = try AVAudioFile(forWriting: url, settings: format.settings)
+            try output.write(from: buffer)
+        }
+        let envelope = try XCTUnwrap(try RecapLightEnvelope(reading: url))
+        let lowTone = envelope.levels(at: 0.95)
+        let highTone = envelope.levels(at: 1.9)
+        XCTAssertLessThan(envelope.levels(at: 0.3).level, 0.01)
+        XCTAssertGreaterThan(lowTone.bass, 0.8)
+        XCTAssertGreaterThan(highTone.level, 0.8)
+        XCTAssertLessThan(highTone.bass, 0.35)
+        XCTAssertLessThan(envelope.levels(at: 2.55).level, highTone.level * 0.35)
+        XCTAssertEqual(envelope.levels(at: 3).level, 0)
     }
 }

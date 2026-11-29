@@ -164,7 +164,7 @@ final class EQState: @unchecked Sendable {
     }
 }
 
-struct PlaybackAudioLevels {
+struct PlaybackAudioLevels: Sendable {
     var level: Float = 0
     var bass: Float = 0
 

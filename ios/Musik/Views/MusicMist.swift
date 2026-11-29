@@ -48,7 +48,7 @@ struct MistPaletteTransition {
 }
 
 struct MusicMist: View {
-    enum Style {
+    enum Style: Equatable {
         case radio, banner, recap
 
         var origin: UnitPoint {
@@ -110,6 +110,7 @@ struct MusicMist: View {
         let origin = style.origin
         let level = lighting.glow
         let accent = lighting.accent
+        let spread: CGFloat = style == .recap ? 0.34 : 0.21
         let bounds = Path(CGRect(origin: .zero, size: size))
         let warm = Color(hue: palette.primary, saturation: 0.76, brightness: 0.99)
         let cool = Color(hue: palette.secondary, saturation: 0.66, brightness: 0.95)
@@ -131,7 +132,7 @@ struct MusicMist: View {
                 .init(color: cool.opacity(0.12), location: 0.72),
                 .init(color: .clear, location: 1),
             ]),
-            center: core, startRadius: 0, endRadius: span * (0.48 + 0.21 * accent)
+            center: core, startRadius: 0, endRadius: span * (0.48 + spread * accent)
         ))
 
         // The accent opens the warm core while the full signal lights the outer cloud.

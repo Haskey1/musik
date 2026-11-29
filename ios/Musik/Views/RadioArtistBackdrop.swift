@@ -105,12 +105,6 @@ final class RadioBackdropPresentation: ObservableObject {
 
     private var resolvedPortraitSource: PortraitSource?
     private var resolvedPaletteTrack: Int?
-    private let portraits = NSCache<NSURL, UIImage>()
-
-    init() {
-        portraits.countLimit = 8
-        portraits.totalCostLimit = 24 * 1024 * 1024
-    }
 
     func loadPortrait(from source: PortraitSource, animated: Bool) async {
         guard !Task.isCancelled, resolvedPortraitSource != source else { return }
@@ -121,15 +115,10 @@ final class RadioBackdropPresentation: ObservableObject {
         }
 
         let cutout: UIImage?
-        if let ready = portraits.object(forKey: url as NSURL) {
+        if let ready = ArtistPortraitCutout.cached(for: url) {
             cutout = ready
         } else if let original = await ImageLoader.shared.image(url), !Task.isCancelled {
-            cutout = await Task.detached(priority: .utility) {
-                HeroImageAnalysis.cutout(from: original)
-            }.value
-            if let cutout, let cgImage = cutout.cgImage {
-                portraits.setObject(cutout, forKey: url as NSURL, cost: cgImage.bytesPerRow * cgImage.height)
-            }
+            cutout = await ArtistPortraitCutout.prepare(original, for: url)
         } else {
             // A temporary artwork error can be retried on the next visit.
             if !Task.isCancelled {
@@ -159,8 +148,26 @@ final class RadioBackdropPresentation: ObservableObject {
     }
 }
 
-private enum HeroImageAnalysis {
-    static func cutout(from image: UIImage) -> UIImage? {
+enum ArtistPortraitCutout {
+    private static let cache: NSCache<NSURL, UIImage> = {
+        let cache = NSCache<NSURL, UIImage>()
+        cache.countLimit = 8
+        cache.totalCostLimit = 24 * 1024 * 1024
+        return cache
+    }()
+
+    static func cached(for url: URL) -> UIImage? { cache.object(forKey: url as NSURL) }
+
+    static func prepare(_ image: UIImage, for url: URL) async -> UIImage? {
+        if let ready = cached(for: url) { return ready }
+        let result = await Task.detached(priority: .utility) { cutout(from: image) }.value
+        if let result, let cgImage = result.cgImage {
+            cache.setObject(result, forKey: url as NSURL, cost: cgImage.bytesPerRow * cgImage.height)
+        }
+        return result
+    }
+
+    private static func cutout(from image: UIImage) -> UIImage? {
         guard image.size.width >= 500, image.size.height >= 500,
               let cgImage = image.cgImage else { return nil }
 

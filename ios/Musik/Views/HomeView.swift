@@ -83,7 +83,8 @@ struct HomeView: View {
                 .buttonStyle(.plain)
             }
             if let availability = recapAvailability, availability.available {
-                YearRecapBanner(year: availability.year, animate: animateRadio && !showRecap) { showRecap = true }
+                YearRecapBanner(year: availability.year, animate: animateRadio && !showRecap,
+                                radioBackdrop: radioBackdrop) { showRecap = true }
             }
             RadioCard(heroArtist: heroArtist, fallbackTrackId: heroTrackId,
                       animate: animateRadio && !showRecap, loaded: loaded, backdrop: radioBackdrop)

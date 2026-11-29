@@ -1,5 +1,6 @@
 import AVFoundation
 import SwiftUI
+import UIKit
 
 struct RecapAvailability: Decodable {
     let available: Bool
@@ -14,9 +15,15 @@ private struct RecapPayload: Decodable {
 
 private struct RecapClip: Decodable { let audio: Data }
 
+private struct CachedRecapClip {
+    let audio: Data
+    var envelope: RecapLightEnvelope?
+}
+
 struct YearRecapBanner: View {
     let year: Int
     let animate: Bool
+    @ObservedObject var radioBackdrop: RadioBackdropPresentation
     let open: () -> Void
 
     var body: some View {
@@ -44,8 +51,7 @@ struct YearRecapBanner: View {
             .foregroundStyle(Theme.cream)
             .background {
                 ZStack {
-                    MusicMist(colors: MistPaletteTransition(target: RecapPage.intro.palette),
-                              animate: animate, style: .banner)
+                    MusicMist(colors: radioBackdrop.colors, animate: animate, style: .banner)
                     LinearGradient(colors: [.black.opacity(0.5), .clear],
                                    startPoint: .leading, endPoint: .trailing)
                 }
@@ -95,9 +101,9 @@ struct YearRecapView: View {
     @State private var holding = false
     @State private var restoreMusic = false
     @State private var audio: AVAudioPlayer?
-    @State private var clipMeter = RecapClipMeter()
+    @State private var clipLight = RecapClipLighting()
     @State private var mistColors = MistPaletteTransition(target: RecapPage.intro.palette)
-    @State private var clips: [Int: Data] = [:]
+    @State private var clips: [Int: CachedRecapClip] = [:]
 
     private var pages: [RecapPage] {
         guard let recap else { return [] }
@@ -125,9 +131,17 @@ struct YearRecapView: View {
         ZStack {
             MusicMist(colors: mistColors, animate: !holding && !paused, style: .recap,
                       audioActive: page != .intro && page != .finish && !muted) { active in
-                clipMeter.read(from: active ? audio : nil)
+                clipLight.read(from: active ? audio : nil)
             }
             .ignoresSafeArea()
+
+            if page == .time, let artist = backingTrack?.artist {
+                RecapArtistBackdrop(artist: artist)
+                    .ignoresSafeArea()
+                    .transition(.opacity)
+                    .zIndex(1)
+            }
+
             LinearGradient(stops: [
                 .init(color: Theme.background.opacity(0.62), location: 0),
                 .init(color: Theme.background.opacity(0.1), location: 0.35),
@@ -136,6 +150,7 @@ struct YearRecapView: View {
             ], startPoint: .top, endPoint: .bottom)
             .ignoresSafeArea()
             .allowsHitTesting(false)
+            .zIndex(2)
 
             VStack(spacing: 8) {
                 header
@@ -189,6 +204,7 @@ struct YearRecapView: View {
             .padding(.horizontal, 20)
             .padding(.vertical, 12)
             .frame(maxWidth: 560)
+            .zIndex(3)
         }
         .foregroundStyle(Theme.cream)
         .preferredColorScheme(.dark)
@@ -211,7 +227,6 @@ struct YearRecapView: View {
             }
         }
         .onChange(of: scene) { _ in updateAudio() }
-        .onChange(of: reduceMotion) { audio?.isMeteringEnabled = !$0 && !muted }
         .onDisappear {
             audio?.stop()
             if restoreMusic { player.resume() }
@@ -242,7 +257,6 @@ struct YearRecapView: View {
                 Spacer()
                 Button {
                     muted.toggle()
-                    audio?.isMeteringEnabled = !muted && !reduceMotion
                     updateAudio()
                 } label: { Image(systemName: muted ? "speaker.slash.fill" : "speaker.wave.2.fill").frame(width: 44, height: 44) }
                     .accessibilityLabel(muted ? "Включить звук" : "Выключить звук")
@@ -523,6 +537,7 @@ struct YearRecapView: View {
         loadingClip = false
         let previous = audio
         audio = nil
+        clipLight.envelope = nil
         previous?.setVolume(0, fadeDuration: 0.25)
         if let previous {
             Task { @MainActor in
@@ -534,19 +549,30 @@ struct YearRecapView: View {
         loadingClip = true
         defer { if !Task.isCancelled { loadingClip = false } }
         do {
-            let data: Data
-            if let cached = clips[id] { data = cached }
-            else {
-                let clip: RecapClip = try await app.api.get("/api/year-recap/clips/\(id)")
-                data = clip.audio
+            var clip: CachedRecapClip
+            if let cached = clips[id] {
+                clip = cached
+            } else {
+                let response: RecapClip = try await app.api.get("/api/year-recap/clips/\(id)")
+                clip = CachedRecapClip(audio: response.audio)
             }
             try Task.checkCancellation()
-            clips[id] = data
-            audio = try AVAudioPlayer(data: data)
-            audio?.isMeteringEnabled = !reduceMotion && !muted
-            audio?.prepareToPlay()
-            if let audio { audio.currentTime = progress * audio.duration }
+            clips[id] = clip
+            let playback = try AVAudioPlayer(data: clip.audio)
+            playback.prepareToPlay()
+            playback.currentTime = progress * playback.duration
+            clipLight.envelope = clip.envelope
+            audio = playback
             updateAudio()
+
+            if clip.envelope == nil {
+                let data = clip.audio
+                let envelope = await Task.detached(priority: .utility) { RecapLightEnvelope.decode(mp3: data) }.value
+                guard !Task.isCancelled, audio === playback else { return }
+                clip.envelope = envelope
+                clips[id] = clip
+                clipLight.envelope = envelope
+            }
         } catch { }
     }
 
@@ -575,9 +601,69 @@ private struct RecapGlass: ViewModifier {
     }
 }
 
-/// The recap player exposes channel power in dBFS. Keep the visual envelope
-/// separate from the slide state so meter updates never redraw the controls.
-private final class RecapClipMeter {
+private struct RecapArtistBackdrop: View {
+    private struct Portrait {
+        let url: URL
+        let image: UIImage
+        let isCutout: Bool
+    }
+
+    @EnvironmentObject private var app: AppState
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @ObservedObject private var photos = ArtistPhotos.shared
+    @State private var portrait: Portrait?
+    let artist: String
+
+    private var photoURL: URL? { photos.fullURL(for: artist, api: app.api) }
+
+    var body: some View {
+        GeometryReader { geometry in
+            if let portrait {
+                Image(uiImage: portrait.image)
+                    .resizable()
+                    .scaledToFill()
+                    .frame(width: geometry.size.width * 0.96, height: geometry.size.height * 0.64, alignment: .top)
+                    .clipped()
+                    .mask {
+                        LinearGradient(stops: [
+                            .init(color: .clear, location: 0),
+                            .init(color: .white, location: 0.17),
+                            .init(color: .white, location: 0.51),
+                            .init(color: .clear, location: 1),
+                        ], startPoint: .top, endPoint: .bottom)
+                        .mask(LinearGradient(colors: [.clear, .white, .white], startPoint: .leading, endPoint: .trailing))
+                    }
+                    .opacity(portrait.isCutout ? 0.78 : 0.43)
+                    .padding(.top, geometry.size.height * 0.09)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
+                    .id(portrait.url)
+                    .transition(.opacity)
+            }
+        }
+        .clipped()
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+        .task(id: photoURL) {
+            if let url = photoURL, let prepared = ArtistPortraitCutout.cached(for: url) {
+                show(Portrait(url: url, image: prepared, isCutout: true))
+            } else if let url = photoURL, let image = await ImageLoader.shared.image(url), !Task.isCancelled {
+                let cutout = await ArtistPortraitCutout.prepare(image, for: url)
+                show(Portrait(url: url, image: cutout ?? image, isCutout: cutout != nil))
+            } else {
+                show(nil)
+            }
+        }
+    }
+
+    private func show(_ next: Portrait?) {
+        guard !Task.isCancelled, portrait?.url != next?.url else { return }
+        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.48)) { portrait = next }
+    }
+}
+
+/// Only the mist samples this state, using the position of the actual audio player.
+private final class RecapClipLighting {
+    var envelope: RecapLightEnvelope?
     private var levels = PlaybackAudioLevels()
     private var sampledAt = ProcessInfo.processInfo.systemUptime
 
@@ -585,18 +671,11 @@ private final class RecapClipMeter {
         let now = ProcessInfo.processInfo.systemUptime
         let elapsed = Float(max(0, now - sampledAt))
         sampledAt = now
-        var target = PlaybackAudioLevels()
-        if let clip, clip.isPlaying, clip.isMeteringEnabled {
-            clip.updateMeters()
-            var power: Float = -160
-            for channel in 0..<min(clip.numberOfChannels, 2) {
-                power = max(power, clip.averagePower(forChannel: channel))
-            }
-            target.level = min(max((power + 38) / 32, 0), 1)
+        if let clip, clip.isPlaying, let envelope {
+            levels = envelope.levels(at: clip.currentTime)
+        } else {
+            levels = levels.easing(toward: PlaybackAudioLevels(), elapsed: elapsed)
         }
-        let aged = levels.easing(toward: PlaybackAudioLevels(), elapsed: elapsed - 0.08)
-        levels = aged.easing(toward: target, elapsed: min(elapsed, 0.05))
-        let glow = CGFloat(levels.level)
-        return MusicMist.Light(glow: glow, accent: glow * 0.78)
+        return MusicMist.Light(glow: CGFloat(levels.level), accent: CGFloat(levels.bass))
     }
 }
