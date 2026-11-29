@@ -34,4 +34,16 @@ targets:
         ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
         CODE_SIGN_STYLE: Automatic
         ENABLE_PREVIEWS: YES
-    scheme: {}
+    scheme:
+      testTargets:
+        - MusikTests
+  MusikTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: MusikTests
+    dependencies:
+      - target: Musik
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES

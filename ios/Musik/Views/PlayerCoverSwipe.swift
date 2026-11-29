@@ -41,7 +41,7 @@ struct PlayerSwipe: ViewModifier {
     }
 }
 
-private struct PlayerPanSurface: UIViewRepresentable {
+struct PlayerPanSurface: UIViewRepresentable {
     enum Action {
         case next, previous, dismiss
     }
@@ -91,7 +91,10 @@ private struct PlayerPanSurface: UIViewRepresentable {
         }
 
         override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
-            guard let pan = gestureRecognizer as? UIPanGestureRecognizer else { return false }
+            if gestureRecognizer === tap { return onTap != nil }
+            guard let pan = gestureRecognizer as? UIPanGestureRecognizer else {
+                return super.gestureRecognizerShouldBegin(gestureRecognizer)
+            }
             let velocity = pan.velocity(in: window)
             let movement = velocity == .zero ? pan.translation(in: window) : velocity
             horizontal = abs(movement.x) > abs(movement.y)

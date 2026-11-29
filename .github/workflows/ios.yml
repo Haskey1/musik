@@ -33,6 +33,19 @@ jobs:
         run: brew install xcodegen
       - name: Generate Xcode project
         run: xcodegen generate
+      - name: Test iOS interactions
+        timeout-minutes: 12
+        run: |
+          mkdir -p build
+          status=0
+          xcodebuild test \
+            -project Musik.xcodeproj -scheme Musik \
+            -destination 'platform=iOS Simulator,name=iPhone 17,OS=latest' \
+            -parallel-testing-enabled NO -derivedDataPath build/test-dd \
+            CODE_SIGNING_ALLOWED=NO \
+            > build/xcodebuild-tests.log 2>&1 || status=$?
+          grep -E '(error:|Test Case|TEST SUCCEEDED|TEST FAILED)' build/xcodebuild-tests.log || true
+          exit "$status"
       - name: Build (unsigned)
         run: |
           mkdir -p build
@@ -63,7 +76,9 @@ jobs:
         if: always()
         with:
           name: xcodebuild-log
-          path: ios/build/xcodebuild.log
+          path: |
+            ios/build/xcodebuild.log
+            ios/build/xcodebuild-tests.log
           if-no-files-found: ignore
       - name: Attach to release
         if: startsWith(github.ref, 'refs/tags/ios-v')

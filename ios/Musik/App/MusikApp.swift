@@ -70,13 +70,17 @@ struct RootView: View {
 struct MainView: View {
     @EnvironmentObject var app: AppState
     @EnvironmentObject var player: PlayerController
+    @StateObject private var radioBackdrop = RadioBackdropPresentation()
     @State private var showPlayer = false
     @State private var selection = 0
     @State private var paths: [NavigationPath] = Array(repeating: NavigationPath(), count: 4)
 
     var body: some View {
         TabView(selection: $selection) {
-            tab(0) { HomeView(animateRadio: selection == 0 && paths[0].isEmpty && !showPlayer) }
+            tab(0) {
+                HomeView(animateRadio: selection == 0 && paths[0].isEmpty && !showPlayer,
+                         radioBackdrop: radioBackdrop)
+            }
                 .tabItem { Label("Главная", systemImage: "house.fill") }
                 .tag(0)
             tab(1) { LibraryView() }
