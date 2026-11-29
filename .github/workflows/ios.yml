@@ -22,7 +22,7 @@ concurrency:
 
 jobs:
   build:
-    runs-on: macos-26-intel
+    runs-on: macos-26
     timeout-minutes: 30
     defaults:
       run:
@@ -50,6 +50,7 @@ jobs:
           ' build/xcodebuild-tests.log)
           if [ -z "$simulator" ]; then
             cat build/xcodebuild-tests.log
+            xcrun simctl list runtimes
             exit 1
           fi
           status=0
