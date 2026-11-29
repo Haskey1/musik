@@ -5,6 +5,7 @@ struct HomeView: View {
     @EnvironmentObject var app: AppState
     @EnvironmentObject var player: PlayerController
     @ObservedObject private var artistPhotos = ArtistPhotos.shared
+    let animateRadio: Bool
 
     @State private var mixes: [Mix] = []
     @State private var favorites = FavoritesResponse()
@@ -83,7 +84,7 @@ struct HomeView: View {
             if let availability = recapAvailability, availability.available {
                 YearRecapBanner(year: availability.year) { showRecap = true }
             }
-            RadioCard(heroArtist: heroArtist, fallbackTrackId: heroTrackId)
+            RadioCard(heroArtist: heroArtist, fallbackTrackId: heroTrackId, animate: animateRadio && !showRecap)
         }
         .padding(.horizontal, 16)
         .padding(.top, 12)
@@ -354,6 +355,7 @@ private struct RadioCard: View {
 
     let heroArtist: String?
     let fallbackTrackId: Int?
+    let animate: Bool
 
     private let moods = [
         MoodPreset(name: "Бодрое", icon: "bolt.fill", color: Theme.accent),
@@ -368,7 +370,8 @@ private struct RadioCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             ZStack(alignment: .leading) {
-                RadioArtistBackdrop(artist: heroArtist, fallbackTrackId: fallbackTrackId, isPlaying: radioPlaying)
+                RadioArtistBackdrop(artist: heroArtist, fallbackTrackId: fallbackTrackId,
+                                    isPlaying: player.isPlaying, animate: animate, meter: player.audioMeter)
                     .allowsHitTesting(false)
 
                 VStack(alignment: .leading, spacing: 12) {

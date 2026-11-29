@@ -25,7 +25,7 @@ struct NowPlayingView: View {
                 GeometryReader { geo in
                 ScrollViewReader { scroller in
                 ScrollView {
-                    VStack(spacing: 20) {
+                    LazyVStack(spacing: 20) {
                         PlayerScreenLayout(viewportHeight: geo.size.height) {
                             topBar(track) {
                                 pane = .lyrics
@@ -46,7 +46,7 @@ struct NowPlayingView: View {
                                 // between tracks (waiting for the server) must not make it breathe
                                 .scaleEffect(coverActive ? 1 : 0.94)
                                 .animation(.spring(response: 0.4, dampingFraction: 0.8), value: coverActive)
-                                .modifier(PlayerCoverSwipe(onDismiss: { dismiss() }))
+                                .modifier(PlayerSwipe(onDismiss: { dismiss() }))
                             titleBlock(track)
                             SeekBar()
                             transport
@@ -370,24 +370,28 @@ struct NowPlayingView: View {
     private var upNext: some View {
         LazyVStack(alignment: .leading, spacing: 14) {
             if player.fixed {
-                Text("В этом списке · \(player.playlist.count)")
+                let playlist = player.playlist
+                Text("В этом списке · \(playlist.count)")
                     .font(.footnote.weight(.semibold))
                     .foregroundStyle(Color.white.opacity(0.7))
-                ForEach(Array(player.playlist.enumerated()), id: \.offset) { i, t in
+                ForEach(playlist.indices, id: \.self) { i in
+                    let t = playlist[i]
                     TrackRow(track: t, index: i) {
                         player.jump(trackId: t.id, index: t.position ?? i)
                     }
                 }
             } else {
+                let queue = player.queue
                 Text("Дальше в радио")
                     .font(.footnote.weight(.semibold))
                     .foregroundStyle(Color.white.opacity(0.7))
-                ForEach(Array(player.queue.enumerated()), id: \.offset) { i, item in
+                ForEach(queue.indices, id: \.self) { i in
+                    let item = queue[i]
                     QueueRow(item: item) {
                         player.jump(trackId: item.trackId, index: i)
                     }
                 }
-                if player.queue.isEmpty {
+                if queue.isEmpty {
                     EmptyHint(text: "Очередь пополнится после следующего трека")
                 }
             }

@@ -1,3 +1,4 @@
+import CoreImage
 import SwiftUI
 import UIKit
 
@@ -6,38 +7,29 @@ import UIKit
 /// A fixed dark veil keeps controls readable regardless of the artwork.
 struct CoverBackdrop: View {
     let trackId: Int?
-    @State private var color: UIColor?
-    @State private var image: UIImage?
+    @State private var artwork: PlayerBackdropArtwork?
 
     var body: some View {
-        GeometryReader { geometry in
         ZStack {
             Theme.background
-            if let image {
-                Image(uiImage: image)
-                    .resizable()
-                    .scaledToFill()
-                    .blur(radius: 82)
-                    .scaleEffect(1.45)
-                    .saturation(1.35)
-                    .opacity(0.85)
-                    .transition(.opacity)
-            }
-            if let color {
-                RadialGradient(
-                    colors: [Color(color).opacity(0.9), Color(color).opacity(0.48), .clear],
-                    center: .top,
-                    startRadius: 10,
-                    endRadius: 620
-                )
+            if let artwork {
+                GeometryReader { geometry in
+                    Image(uiImage: artwork.image)
+                        .resizable()
+                        .scaledToFill()
+                        .frame(width: geometry.size.width, height: geometry.size.height)
+                        .scaleEffect(1.45)
+                        .opacity(0.85)
+                }
+                .id(ObjectIdentifier(artwork))
                 .transition(.opacity)
-                Ellipse()
-                    .fill(Color(color).opacity(0.42))
-                    .frame(width: geometry.size.width * 1.2, height: geometry.size.height * 0.48)
-                    .blur(radius: 70)
-                    .offset(x: -geometry.size.width * 0.3, y: geometry.size.height * 0.12)
+                if let tint = artwork.tint {
+                    RadialGradient(colors: [Color(tint).opacity(0.9), Color(tint).opacity(0.4), .clear],
+                                   center: .top, startRadius: 10, endRadius: 620)
+                    RadialGradient(colors: [Color(tint).opacity(0.36), .clear],
+                                   center: UnitPoint(x: 0.16, y: 0.62), startRadius: 0, endRadius: 320)
+                }
             }
-            HazeTexture().opacity(0.32)
             Color.black.opacity(0.18)
             LinearGradient(
                 colors: [.clear, Theme.background.opacity(0.1), Theme.background.opacity(0.6)],
@@ -45,53 +37,85 @@ struct CoverBackdrop: View {
                 endPoint: .bottom
             )
         }
-        .frame(width: geometry.size.width, height: geometry.size.height)
         .clipped()
-        }
         .ignoresSafeArea()
-        .animation(.easeInOut(duration: 0.6), value: color)
-        .animation(.easeInOut(duration: 0.6), value: image)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
         .task(id: trackId) {
-            guard let trackId else {
-                color = nil
-                image = nil
-                return
+            var prepared: PlayerBackdropArtwork?
+            if let trackId, let source = await CoverColor.thumbnail(for: trackId), !Task.isCancelled {
+                prepared = await Task.detached(priority: .utility) {
+                    PlayerBackdropArtwork.prepare(source)
+                }.value
             }
-            async let foundColor = CoverColor.color(for: trackId)
-            async let foundImage = backdropImage(for: trackId)
-            let result = await (foundColor, foundImage)
-            withAnimation(.easeInOut(duration: 0.6)) {
-                color = result.0
-                image = result.1
-            }
+            guard !Task.isCancelled else { return }
+            withAnimation(.easeInOut(duration: 0.45)) { artwork = prepared }
         }
     }
+}
 
-    private func backdropImage(for trackId: Int) async -> UIImage? {
-        if await OfflineStore.shared.isSaved(trackId),
-           let local = await OfflineStore.savedArtwork(trackId, size: 256) {
-            return local
+/// Small, pre-blurred covers keep full-screen blur passes out of the sheet animation.
+private final class PlayerBackdropArtwork {
+    private static let cache: NSCache<UIImage, PlayerBackdropArtwork> = {
+        let cache = NSCache<UIImage, PlayerBackdropArtwork>()
+        cache.countLimit = 48
+        return cache
+    }()
+    private static let context = CIContext(options: [.useSoftwareRenderer: true])
+
+    let image: UIImage
+    let tint: UIColor?
+
+    private init(image: UIImage, tint: UIColor?) {
+        self.image = image
+        self.tint = tint
+    }
+
+    static func prepare(_ source: UIImage) -> PlayerBackdropArtwork {
+        if let cached = cache.object(forKey: source) { return cached }
+        var image = source
+        if let input = CIImage(image: source, options: [.applyOrientationProperty: true]) {
+            let scale = 48 / max(input.extent.width, input.extent.height, 1)
+            let thumbnail = input.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+            let blurred = thumbnail.clampedToExtent()
+                .applyingGaussianBlur(sigma: 8)
+                .cropped(to: thumbnail.extent)
+                .applyingFilter("CIColorControls", parameters: [kCIInputSaturationKey: 1.35])
+            if let rendered = context.createCGImage(blurred, from: blurred.extent) {
+                image = UIImage(cgImage: rendered)
+            }
         }
-        guard let url = ImageLoader.shared.api?.artworkURL(trackId: trackId, width: 256) else { return nil }
-        return await ImageLoader.shared.image(url)
+        let result = PlayerBackdropArtwork(image: image, tint: CoverColor.color(forArtwork: source))
+        cache.setObject(result, forKey: source)
+        return result
     }
 }
 
 enum CoverColor {
-    private static let cache = NSCache<NSNumber, UIColor>()
+    private static let cache: NSCache<UIImage, UIColor> = {
+        let cache = NSCache<UIImage, UIColor>()
+        cache.countLimit = 80
+        return cache
+    }()
 
     static func color(for trackId: Int) async -> UIColor? {
-        if let hit = cache.object(forKey: trackId as NSNumber) { return hit }
-        var image: UIImage?
-        if await OfflineStore.shared.isSaved(trackId) {
-            image = await OfflineStore.savedArtwork(trackId, size: 96)
+        guard let image = await thumbnail(for: trackId), !Task.isCancelled else { return nil }
+        return await Task.detached(priority: .utility) { color(forArtwork: image) }.value
+    }
+
+    fileprivate static func thumbnail(for trackId: Int) async -> UIImage? {
+        if await OfflineStore.shared.isSaved(trackId),
+           let local = await OfflineStore.savedArtwork(trackId, size: 96) {
+            return local
         }
-        if image == nil, let url = ImageLoader.shared.api?.artworkURL(trackId: trackId, width: 96) {
-            image = await ImageLoader.shared.image(url)
-        }
-        guard let image else { return nil }
-        let color = await Task.detached(priority: .utility) { dominant(in: image) }.value
-        if let color { cache.setObject(color, forKey: trackId as NSNumber) }
+        guard let url = ImageLoader.shared.api?.artworkURL(trackId: trackId, width: 96) else { return nil }
+        return await ImageLoader.shared.image(url)
+    }
+
+    fileprivate static func color(forArtwork image: UIImage) -> UIColor? {
+        if let hit = cache.object(forKey: image) { return hit }
+        let color = dominant(in: image)
+        if let color { cache.setObject(color, forKey: image) }
         return color
     }
 

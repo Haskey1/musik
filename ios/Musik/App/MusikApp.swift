@@ -76,7 +76,7 @@ struct MainView: View {
 
     var body: some View {
         TabView(selection: $selection) {
-            tab(0) { HomeView() }
+            tab(0) { HomeView(animateRadio: selection == 0 && paths[0].isEmpty && !showPlayer) }
                 .tabItem { Label("Главная", systemImage: "house.fill") }
                 .tag(0)
             tab(1) { LibraryView() }

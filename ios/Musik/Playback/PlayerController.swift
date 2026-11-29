@@ -20,6 +20,7 @@ final class PlayerController: ObservableObject {
     /// Position and duration change twice a second; they live in `clock` so that only the
     /// seek bar, the mini player's progress line and lyrics redraw — not every list row.
     let clock = PlaybackClock()
+    private(set) var audioMeter = PlaybackAudioMeter()
     private(set) var position: Double = 0 {
         didSet { if clock.position != position { clock.position = position } }
     }
@@ -560,6 +561,8 @@ final class PlayerController: ObservableObject {
         if fadeLength == nil { stopFadeNow() }
         generation += 1
         let gen = generation
+        let meter = PlaybackAudioMeter()
+        audioMeter = meter
         current = track
         disliked = false
         startSent = false
@@ -582,7 +585,7 @@ final class PlayerController: ObservableObject {
             if !cookies.isEmpty { options[AVURLAssetHTTPCookiesKey] = cookies }
             item = AVPlayerItem(asset: AVURLAsset(url: url, options: options))
         }
-        Equalizer.attach(to: item)
+        Equalizer.attach(to: item, meter: meter)
         observe(item, gen: gen)
         if let fadeLength {
             startCrossfade(into: item, length: fadeLength)

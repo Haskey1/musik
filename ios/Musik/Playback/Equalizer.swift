@@ -2,6 +2,7 @@ import Accelerate
 import AVFoundation
 import Foundation
 import MediaToolbox
+import QuartzCore
 import os
 
 /// Six-band equalizer for AVPlayer.
@@ -82,11 +83,11 @@ final class Equalizer: ObservableObject {
     /// Adds the processing tap to a player item. The audio track of a stream is known
     /// only after the asset loads, so this finishes asynchronously; the tap is always
     /// there and simply passes audio through while the equalizer is off.
-    nonisolated static func attach(to item: AVPlayerItem) {
+    nonisolated static func attach(to item: AVPlayerItem, meter: PlaybackAudioMeter) {
         let asset = item.asset
         Task {
             guard let track = try? await asset.loadTracks(withMediaType: .audio).first,
-                  let tap = makeTap() else { return }
+                  let tap = makeTap(meter: meter) else { return }
             let params = AVMutableAudioMixInputParameters(track: track)
             params.audioTapProcessor = tap
             let mix = AVMutableAudioMix()
@@ -95,8 +96,8 @@ final class Equalizer: ObservableObject {
         }
     }
 
-    nonisolated private static func makeTap() -> MTAudioProcessingTap? {
-        let context = TapContext()
+    nonisolated private static func makeTap(meter: PlaybackAudioMeter) -> MTAudioProcessingTap? {
+        let context = TapContext(meter: meter)
         var callbacks = MTAudioProcessingTapCallbacks(
             version: Int32(kMTAudioProcessingTapCallbacksVersion_0),
             clientInfo: UnsafeMutableRawPointer(Unmanaged.passRetained(context).toOpaque()),
@@ -163,10 +164,53 @@ final class EQState: @unchecked Sendable {
     }
 }
 
+struct PlaybackAudioLevels {
+    var level: Float = 0
+    var bass: Float = 0
+}
+
+/// One meter per item. Visible frames request samples briefly, and the audio callback
+/// skips metering if nobody is reading or if the shared state is momentarily locked.
+final class PlaybackAudioMeter: @unchecked Sendable {
+    private var lock = os_unfair_lock()
+    private var requestedUntil: CFTimeInterval = 0
+    private var sampledAt: CFTimeInterval = 0
+    private var levels = PlaybackAudioLevels()
+
+    func read() -> PlaybackAudioLevels {
+        let now = CACurrentMediaTime()
+        os_unfair_lock_lock(&lock)
+        defer { os_unfair_lock_unlock(&lock) }
+        requestedUntil = now + 0.15
+        let decay = Float(max(0, 1 - max(0, now - sampledAt - 0.05) / 0.18))
+        return PlaybackAudioLevels(level: levels.level * decay, bass: levels.bass * decay)
+    }
+
+    fileprivate func isRequested(at now: CFTimeInterval) -> Bool {
+        guard os_unfair_lock_trylock(&lock) else { return false }
+        defer { os_unfair_lock_unlock(&lock) }
+        return now < requestedUntil
+    }
+
+    fileprivate func publish(_ sample: PlaybackAudioLevels, at now: CFTimeInterval) {
+        guard os_unfair_lock_trylock(&lock) else { return }
+        defer { os_unfair_lock_unlock(&lock) }
+        let elapsed = Float(max(0, now - sampledAt))
+        func envelope(_ previous: Float, _ next: Float) -> Float {
+            let timeConstant: Float = next > previous ? 0.025 : 0.14
+            return next + (previous - next) * exp(-elapsed / timeConstant)
+        }
+        levels.level = envelope(levels.level, sample.level)
+        levels.bass = envelope(levels.bass, sample.bass)
+        sampledAt = now
+    }
+}
+
 // MARK: - Tap
 
 /// Per-item filter state: one cascade of six biquads per channel.
 final class TapContext {
+    let meter: PlaybackAudioMeter
     var sampleRate: Double = 44_100
     var channels = 2
     var supported = false
@@ -175,6 +219,21 @@ final class TapContext {
     var setup: vDSP_biquad_Setup?
     var delays: [[Float]] = []
     var preamp: Float = 1
+    var sampleStride = 0
+    private var bassCoefficient: Float = 0
+    private var leftBass: Float = 0
+    private var rightBass: Float = 0
+
+    init(meter: PlaybackAudioMeter) {
+        self.meter = meter
+    }
+
+    func resetMeter() {
+        leftBass = 0
+        rightBass = 0
+        // The meter samples every fourth PCM frame. A one-pole low-pass emphasises kicks.
+        bassCoefficient = Float(1 - exp(-2 * .pi * 145 * 4 / sampleRate))
+    }
 
     deinit {
         if let setup { vDSP_biquad_DestroySetup(setup) }
@@ -217,6 +276,39 @@ final class TapContext {
             }
         }
     }
+
+    func measure(_ list: UnsafeMutablePointer<AudioBufferList>, frames: Int) {
+        guard sampleStride > 0, frames > 0 else { return }
+        let now = CACurrentMediaTime()
+        guard meter.isRequested(at: now) else { return }
+        let buffers = UnsafeMutableAudioBufferListPointer(list)
+        guard !buffers.isEmpty else { return }
+        let interleaved = sampleStride > 1
+        let channelCount = min(2, interleaved ? sampleStride : buffers.count)
+        var energy: Float = 0
+        var bassEnergy: Float = 0
+        var count = 0
+        for channel in 0..<channelCount {
+            let buffer = buffers[interleaved ? 0 : channel]
+            guard let samples = buffer.mData?.assumingMemoryBound(to: Float.self) else { continue }
+            let frameCount = min(frames, Int(buffer.mDataByteSize) / (MemoryLayout<Float>.size * sampleStride))
+            let offset = interleaved ? channel : 0
+            var low = channel == 0 ? leftBass : rightBass
+            for frame in stride(from: 0, to: frameCount, by: 4) {
+                let sample = samples[frame * sampleStride + offset]
+                low += (sample - low) * bassCoefficient
+                energy += sample * sample
+                bassEnergy += low * low
+                count += 1
+            }
+            let nextLow = low.isFinite ? low : 0
+            if channel == 0 { leftBass = nextLow } else { rightBass = nextLow }
+        }
+        guard count > 0, energy.isFinite, bassEnergy.isFinite else { return }
+        let level = max(0, min(1, (sqrt(energy / Float(count)) - 0.012) * 2.7))
+        let bass = max(0, min(1, (sqrt(bassEnergy / Float(count)) - 0.01) * 3.3))
+        meter.publish(PlaybackAudioLevels(level: level, bass: bass), at: now)
+    }
 }
 
 private let tapInit: MTAudioProcessingTapInitCallback = { _, clientInfo, storageOut in
@@ -232,11 +324,13 @@ private let tapPrepare: MTAudioProcessingTapPrepareCallback = { tap, _, format i
     let f = format.pointee
     ctx.sampleRate = f.mSampleRate
     ctx.channels = Int(f.mChannelsPerFrame)
-    // AVPlayer hands taps 32-bit float, one buffer per channel; anything else passes untouched
-    ctx.supported = f.mFormatID == kAudioFormatLinearPCM
+    let floatPCM = f.mFormatID == kAudioFormatLinearPCM
         && f.mFormatFlags & kAudioFormatFlagIsFloat != 0
-        && f.mFormatFlags & kAudioFormatFlagIsNonInterleaved != 0
         && f.mBitsPerChannel == 32
+    let planar = f.mFormatFlags & kAudioFormatFlagIsNonInterleaved != 0
+    ctx.supported = floatPCM && planar
+    ctx.sampleStride = floatPCM ? Int(f.mBytesPerFrame) / MemoryLayout<Float>.size : 0
+    ctx.resetMeter()
     ctx.version = -1
 }
 
@@ -246,7 +340,9 @@ private let tapProcess: MTAudioProcessingTapProcessCallback = { tap, frames, _, 
     let status = MTAudioProcessingTapGetSourceAudio(tap, frames, bufferList, flagsOut, nil, framesOut)
     guard status == noErr else { return }
     let ctx = Unmanaged<TapContext>.fromOpaque(MTAudioProcessingTapGetStorage(tap)).takeUnretainedValue()
-    ctx.process(bufferList, frames: Int(framesOut.pointee))
+    let count = Int(framesOut.pointee)
+    ctx.process(bufferList, frames: count)
+    ctx.measure(bufferList, frames: count)
 }
 
 // MARK: - Filter maths

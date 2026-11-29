@@ -5,19 +5,20 @@ import ImageIO
 import CoreImage
 
 /// Chooses a real artist photo for the home radio hero only when Vision can
-/// find a person in it. Logos and cover-like graphics fall back to the current
-/// track artwork, which is blurred into an ambient background instead.
+/// find a person in it. The current cover supplies the palette of the light behind it.
 struct RadioArtistBackdrop: View {
     @ObservedObject private var photos = ArtistPhotos.shared
 
     let artist: String?
     let fallbackTrackId: Int?
     let isPlaying: Bool
+    let animate: Bool
+    let meter: PlaybackAudioMeter
 
     @State private var artistImage: UIImage?
-    @State private var fallbackImage: UIImage?
-    @State private var suitable = false
-    @State private var placement: HeroPlacement = .center
+    @State private var palette = RadioPalette()
+    @State private var previousPalette = RadioPalette()
+    @State private var paletteChangedAt = Date.distantPast
 
     private var artistURL: URL? {
         photos.fullURL(for: artist, api: ImageLoader.shared.api)
@@ -25,89 +26,56 @@ struct RadioArtistBackdrop: View {
 
     var body: some View {
         GeometryReader { geometry in
-        ZStack {
-            LinearGradient(
-                colors: [Color(hex: 0xA94218), Color(hex: 0xD96B2B), Color(hex: 0x486653)],
-                startPoint: .topLeading,
-                endPoint: .bottomTrailing
-            )
+            ZStack {
+                RadioLightWaves(isPlaying: isPlaying, animate: animate, meter: meter,
+                                palette: palette, previousPalette: previousPalette,
+                                paletteChangedAt: paletteChangedAt)
 
-            Circle()
-                .fill(Theme.cream.opacity(0.09))
-                .frame(width: 300, height: 300)
-                .offset(x: 170, y: -140)
-
-            HazeTexture()
-                .opacity(0.3)
-                .blendMode(.screen)
-            Ellipse()
-                .fill(Theme.cream.opacity(0.22))
-                .frame(width: geometry.size.width * 0.85, height: geometry.size.height * 0.55)
-                .blur(radius: 45)
-                .offset(x: geometry.size.width * 0.18, y: geometry.size.height * 0.16)
-
-            RadioLightWaves(isPlaying: isPlaying)
-
-            if suitable, let artistImage {
-                ZStack {
-                    portrait(artistImage, width: geometry.size.width * 0.76,
-                             height: geometry.size.height)
-                        .blur(radius: 12)
-                        .opacity(0.45)
-                    portrait(artistImage, width: geometry.size.width * 0.76,
-                             height: geometry.size.height)
-                }
-                    .mask {
-                        LinearGradient(stops: [
-                            .init(color: .clear, location: 0),
-                            .init(color: .white, location: 0.22),
-                            .init(color: .white, location: 0.9),
-                            .init(color: .clear, location: 1),
-                        ], startPoint: .leading, endPoint: .trailing)
+                if let artistImage {
+                    portrait(artistImage, width: geometry.size.width * 0.76, height: geometry.size.height)
                         .mask {
                             LinearGradient(stops: [
                                 .init(color: .clear, location: 0),
-                                .init(color: .white, location: 0.15),
-                                .init(color: .white, location: 0.88),
+                                .init(color: .white, location: 0.22),
+                                .init(color: .white, location: 0.9),
                                 .init(color: .clear, location: 1),
-                            ], startPoint: .top, endPoint: .bottom)
+                            ], startPoint: .leading, endPoint: .trailing)
                         }
-                    }
-                    .frame(width: geometry.size.width, height: geometry.size.height,
-                           alignment: .bottomTrailing)
-                    .transition(.opacity)
-            }
+                        .frame(width: geometry.size.width, height: geometry.size.height,
+                               alignment: .bottomTrailing)
+                        .id(artistImage)
+                        .transition(.opacity)
+                }
 
-            LinearGradient(
-                stops: [
-                    .init(color: Color.black.opacity(0.46), location: 0),
-                    .init(color: Color.black.opacity(0.22), location: 0.44),
-                    .init(color: Color.black.opacity(0.02), location: 0.72),
-                    .init(color: .clear, location: 1),
-                ],
-                startPoint: .leading,
-                endPoint: .trailing
-            )
-            LinearGradient(
-                colors: [.clear, Color.black.opacity(0.02), Color.black.opacity(0.42)],
-                startPoint: .top,
-                endPoint: .bottom
-            )
-            // Foreground mist remains visible over the cutout, not only behind it.
-            HazeTexture()
-                .opacity(0.65)
-                .mask(LinearGradient(colors: [.clear, .white], startPoint: .top, endPoint: .bottom))
-            Ellipse()
-                .fill(Theme.cream.opacity(0.35))
-                .frame(width: geometry.size.width * 1.3, height: geometry.size.height * 0.28)
-                .blur(radius: 32)
-                .offset(y: geometry.size.height * 0.25)
+                LinearGradient(
+                    stops: [
+                        .init(color: Color.black.opacity(0.5), location: 0),
+                        .init(color: Color.black.opacity(0.24), location: 0.44),
+                        .init(color: .clear, location: 0.8),
+                    ],
+                    startPoint: .leading,
+                    endPoint: .trailing
+                )
+                LinearGradient(colors: [.clear, .clear, Color.black.opacity(0.55)],
+                               startPoint: .top, endPoint: .bottom)
+            }
+            .frame(width: geometry.size.width, height: geometry.size.height)
+            .clipped()
         }
-        .frame(width: geometry.size.width, height: geometry.size.height)
-        .clipped()
+        .task(id: artistURL) {
+            await loadPortrait(from: artistURL)
         }
-        .task(id: LoadKey(artistURL: artistURL, fallbackTrackId: fallbackTrackId)) {
-            await load()
+        .task(id: fallbackTrackId) {
+            let tint: UIColor?
+            if let fallbackTrackId {
+                tint = await CoverColor.color(for: fallbackTrackId)
+            } else {
+                tint = nil
+            }
+            guard !Task.isCancelled else { return }
+            previousPalette = palette
+            palette = RadioPalette(tint: tint)
+            paletteChangedAt = Date()
         }
     }
 
@@ -126,34 +94,42 @@ struct RadioArtistBackdrop: View {
             .frame(width: width, height: height, alignment: .bottomTrailing)
     }
 
-    private struct LoadKey: Hashable {
-        let artistURL: URL?
-        let fallbackTrackId: Int?
+    @MainActor
+    private func loadPortrait(from artistURL: URL?) async {
+        var portrait: UIImage?
+        if let artistURL, let image = await ImageLoader.shared.image(artistURL) {
+            guard !Task.isCancelled else { return }
+            portrait = await Task.detached(priority: .utility) {
+                HeroImageAnalysis.cutout(from: image)
+            }.value
+        }
+        guard !Task.isCancelled else { return }
+        withAnimation(.easeOut(duration: 0.42)) { artistImage = portrait }
+    }
+}
+
+private struct RadioPalette {
+    var primary = 0.067
+    var secondary = 0.41
+
+    init(tint: UIColor? = nil) {
+        var hue: CGFloat = 0
+        var saturation: CGFloat = 0
+        guard let tint, tint.getHue(&hue, saturation: &saturation, brightness: nil, alpha: nil),
+              saturation > 0.2 else { return }
+        primary = Double(hue)
+        secondary = (primary + 0.19).truncatingRemainder(dividingBy: 1)
     }
 
-    @MainActor
-    private func load() async {
-        artistImage = nil
-        fallbackImage = nil
-        suitable = false
-        placement = .center
-
-        if let artistURL, let image = await ImageLoader.shared.image(artistURL) {
-            let analysis = await Task.detached(priority: .utility) {
-                HeroImageAnalysis.inspect(image)
-            }.value
-            if analysis.suitable, let cutout = analysis.cutout {
-                artistImage = cutout
-                placement = analysis.placement
-                withAnimation(.easeOut(duration: 0.35)) { suitable = true }
-                return
-            }
+    func blended(from previous: Self, amount: Double) -> Self {
+        func interpolate(_ start: Double, _ end: Double) -> Double {
+            let shortest = (end - start + 1.5).truncatingRemainder(dividingBy: 1) - 0.5
+            return (start + shortest * amount + 1).truncatingRemainder(dividingBy: 1)
         }
-
-        guard let fallbackTrackId,
-              let url = ImageLoader.shared.api?.artworkURL(trackId: fallbackTrackId, width: 640),
-              let image = await ImageLoader.shared.image(url) else { return }
-        withAnimation(.easeOut(duration: 0.35)) { fallbackImage = image }
+        var result = self
+        result.primary = interpolate(previous.primary, primary)
+        result.secondary = interpolate(previous.secondary, secondary)
+        return result
     }
 }
 
@@ -163,88 +139,92 @@ private struct RadioLightWaves: View {
     @State private var isVisible = false
 
     let isPlaying: Bool
+    let animate: Bool
+    let meter: PlaybackAudioMeter
+    let palette: RadioPalette
+    let previousPalette: RadioPalette
+    let paletteChangedAt: Date
 
     var body: some View {
-        let paused = reduceMotion || !isVisible || scenePhase != .active
-        TimelineView(.animation(minimumInterval: 1.0 / 30, paused: paused)) { timeline in
-            let cycle: TimeInterval = 14
-            let seconds = timeline.date.timeIntervalSinceReferenceDate
-            let phase = reduceMotion ? 0 : CGFloat(seconds.truncatingRemainder(dividingBy: cycle) / cycle * 2 * .pi)
+        let paused = reduceMotion || !animate || !isVisible || scenePhase != .active
+        TimelineView(.animation(minimumInterval: 1.0 / (isPlaying ? 30 : 20), paused: paused)) { timeline in
+            let elapsed = timeline.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 12)
+            let phase = reduceMotion ? 0 : CGFloat(elapsed / 12 * 2 * .pi)
+            let progress = paused ? 1 : min(max(timeline.date.timeIntervalSince(paletteChangedAt) / 0.65, 0), 1)
+            let colors = palette.blended(from: previousPalette, amount: progress * progress * (3 - 2 * progress))
+            let levels = isPlaying && !paused ? meter.read() : PlaybackAudioLevels()
             Canvas { context, size in
-                drawWaves(in: context, size: size, phase: phase)
+                drawWaves(in: context, size: size, phase: phase, palette: colors, levels: levels)
             }
         }
-        .opacity(isPlaying ? 1 : 0.52)
-        .animation(reduceMotion ? nil : .easeInOut(duration: 0.65), value: isPlaying)
         .allowsHitTesting(false)
         .accessibilityHidden(true)
         .onAppear { isVisible = true }
         .onDisappear { isVisible = false }
     }
 
-    private func drawWaves(in context: GraphicsContext, size: CGSize, phase: CGFloat) {
+    private func drawWaves(in context: GraphicsContext, size: CGSize, phase: CGFloat,
+                           palette: RadioPalette, levels: PlaybackAudioLevels) {
         let span = min(size.width, size.height)
-        let center = CGPoint(x: size.width * 0.73, y: size.height * 0.47)
+        let center = CGPoint(x: size.width * 0.72, y: size.height * 0.42)
         let bounds = Path(CGRect(origin: .zero, size: size))
-
-        context.fill(bounds, with: .radialGradient(
-            Gradient(colors: [Theme.cream.opacity(0.56), Theme.accentBright.opacity(0.28), .clear]),
-            center: CGPoint(x: center.x + span * 0.12 * cos(phase),
-                            y: center.y + span * (0.1 * sin(phase) - 0.14)),
-            startRadius: 0, endRadius: span * 0.49
+        let level = CGFloat(levels.level)
+        let bass = CGFloat(levels.bass)
+        let primary = Color(hue: palette.primary, saturation: 0.8, brightness: 0.95)
+        let secondary = Color(hue: palette.secondary, saturation: 0.67, brightness: 0.83)
+        let highlight = Color(hue: palette.primary, saturation: 0.31, brightness: 1)
+        context.fill(bounds, with: .linearGradient(
+            Gradient(colors: [Color(hue: palette.primary, saturation: 0.64, brightness: 0.52),
+                              Color(hue: palette.secondary, saturation: 0.48, brightness: 0.25),
+                              Theme.background]),
+            startPoint: .zero, endPoint: CGPoint(x: size.width, y: size.height)
         ))
         context.fill(bounds, with: .radialGradient(
-            Gradient(colors: [Theme.teal.opacity(0.82), .clear]),
-            center: CGPoint(x: center.x + span * (0.21 - 0.09 * sin(phase)),
-                            y: center.y + span * (0.25 + 0.12 * cos(phase))),
-            startRadius: 0, endRadius: span * 0.51
+            Gradient(colors: [highlight.opacity(0.48 + 0.45 * Double(bass)), primary.opacity(0.68), .clear]),
+            center: CGPoint(x: center.x + span * (0.05 + 0.16 * cos(phase)),
+                            y: center.y + span * (0.1 * sin(phase) - 0.12)),
+            startRadius: 0, endRadius: span * (0.48 + 0.19 * bass)
+        ))
+        context.fill(bounds, with: .radialGradient(
+            Gradient(colors: [secondary.opacity(0.4 + 0.46 * Double(level)), secondary.opacity(0.22), .clear]),
+            center: CGPoint(x: center.x + span * (0.13 - 0.19 * sin(phase)),
+                            y: center.y + span * (0.27 + 0.14 * cos(phase))),
+            startRadius: 0, endRadius: span * (0.48 + 0.14 * level)
+        ))
+        context.fill(bounds, with: .radialGradient(
+            Gradient(colors: [primary.opacity(0.27 + 0.26 * Double(level)), .clear]),
+            center: CGPoint(x: center.x - span * (0.33 + 0.12 * sin(2 * phase)),
+                            y: center.y + span * (0.37 - 0.09 * cos(2 * phase))),
+            startRadius: 0, endRadius: span * 0.4
         ))
 
-        // Each contour bends at a different phase, so the spacing moves with the light.
-        for index in 0..<7 {
-            let offset = CGFloat(index - 3)
-            let bend = sin(phase + offset * 0.36)
+        // Louder bass opens the contours outward while the glow follows the full signal.
+        for index in 0..<5 {
+            let offset = CGFloat(index - 2)
+            let spread = offset * (0.043 + 0.025 * bass)
+            let bend = sin(phase + offset * 0.44)
             var wave = Path()
-            wave.move(to: CGPoint(x: center.x - span * 0.57,
-                                  y: center.y + span * (0.43 + 0.035 * offset)))
-            wave.addCurve(to: CGPoint(x: center.x + span * 0.48,
-                                      y: center.y + span * (-0.56 + 0.05 * offset)),
-                          control1: CGPoint(x: center.x - span * 0.45,
-                                            y: center.y + span * (-0.11 + 0.1 * bend + 0.055 * offset)),
-                          control2: CGPoint(x: center.x + span * (0.32 + 0.1 * bend),
-                                            y: center.y + span * (0.29 + 0.05 * offset)))
-            let highlight = index == 3
+            wave.move(to: CGPoint(x: center.x - span * 0.59, y: center.y + span * (0.52 + spread)))
+            wave.addCurve(to: CGPoint(x: center.x + span * 0.47, y: center.y + span * (-0.48 + spread)),
+                          control1: CGPoint(x: center.x - span * (0.42 + 0.08 * bass),
+                                            y: center.y + span * (-0.08 + 0.17 * bend + spread)),
+                          control2: CGPoint(x: center.x + span * (0.22 + 0.14 * bend + 0.11 * bass),
+                                            y: center.y + span * (0.32 - 0.25 * bass + spread)))
+            let centerLine = index == 2
             context.stroke(wave, with: .linearGradient(
-                Gradient(colors: [.clear, Theme.cream.opacity(highlight ? 0.55 : 0.27), .clear]),
+                Gradient(colors: [.clear, highlight.opacity((centerLine ? 0.36 : 0.17) + 0.37 * Double(level)),
+                                  secondary.opacity(0.28), .clear]),
                 startPoint: CGPoint(x: center.x - span * 0.44, y: center.y + span * 0.15),
                 endPoint: CGPoint(x: center.x + span * 0.39, y: center.y - span * 0.34)
-            ), lineWidth: highlight ? 1.6 : 0.8)
+            ), style: StrokeStyle(lineWidth: centerLine ? 1.5 + bass * 1.3 : 0.8, lineCap: .round))
         }
     }
 }
 
-private enum HeroPlacement {
-    case leading, center, trailing
-
-    var alignment: Alignment {
-        switch self {
-        case .leading: return .topLeading
-        case .center: return .top
-        case .trailing: return .topTrailing
-        }
-    }
-}
-
-private struct HeroImageAnalysis {
-    let suitable: Bool
-    let placement: HeroPlacement
-    let cutout: UIImage?
-
-    static func inspect(_ image: UIImage) -> HeroImageAnalysis {
+private enum HeroImageAnalysis {
+    static func cutout(from image: UIImage) -> UIImage? {
         guard image.size.width >= 500, image.size.height >= 500,
-              let cgImage = image.cgImage else {
-            return HeroImageAnalysis(suitable: false, placement: .center, cutout: nil)
-        }
+              let cgImage = image.cgImage else { return nil }
 
         let faces = VNDetectFaceRectanglesRequest()
         let people = VNDetectHumanRectanglesRequest()
@@ -255,20 +235,9 @@ private struct HeroImageAnalysis {
         let handler = VNImageRequestHandler(cgImage: cgImage, orientation: image.cgOrientation)
         try? handler.perform([faces, people, segmentation])
 
-        let boxes = (faces.results ?? []).map(\.boundingBox)
-            + (people.results ?? []).map(\.boundingBox)
-        guard !boxes.isEmpty else {
-            return HeroImageAnalysis(suitable: false, placement: .center, cutout: nil)
-        }
-
-        let union = boxes.dropFirst().reduce(boxes[0]) { $0.union($1) }
-        let center = union.midX
-        let placement: HeroPlacement = center < 0.42 ? .leading : (center > 0.58 ? .trailing : .center)
-        guard let mask = segmentation.results?.first?.pixelBuffer,
-              let cutout = personCutout(image, mask: mask) else {
-            return HeroImageAnalysis(suitable: false, placement: placement, cutout: nil)
-        }
-        return HeroImageAnalysis(suitable: true, placement: placement, cutout: cutout)
+        let hasPerson = faces.results?.isEmpty == false || people.results?.isEmpty == false
+        guard hasPerson, let mask = segmentation.results?.first?.pixelBuffer else { return nil }
+        return personCutout(image, mask: mask)
     }
 
     private static func personCutout(_ image: UIImage, mask: CVPixelBuffer) -> UIImage? {

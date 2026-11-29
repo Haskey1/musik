@@ -11,13 +11,21 @@ struct MiniPlayer: View {
         if let track = player.current {
             VStack(spacing: 0) {
                 HStack(spacing: 12) {
-                    ArtworkView(trackId: track.id, size: 96, fallback: track.displayTitle, cornerRadius: 8)
-                        .frame(width: 44, height: 44)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(track.displayTitle).font(.subheadline.weight(.semibold)).lineLimit(1)
-                        Text(track.displayArtist).font(.caption).foregroundStyle(Theme.muted).lineLimit(1)
+                    Button(action: open) {
+                        HStack(spacing: 12) {
+                            ArtworkView(trackId: track.id, size: 96, fallback: track.displayTitle, cornerRadius: 8)
+                                .frame(width: 44, height: 44)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(track.displayTitle).font(.subheadline.weight(.semibold)).lineLimit(1)
+                                Text(track.displayArtist).font(.caption).foregroundStyle(Theme.muted).lineLimit(1)
+                            }
+                            Spacer(minLength: 4)
+                        }
+                        .contentShape(Rectangle())
                     }
-                    Spacer(minLength: 4)
+                    .buttonStyle(.plain)
+                    .accessibilityHint("Открывает плеер")
+                    .modifier(PlayerSwipe(threshold: 60, onTap: open))
                     Button {
                         Haptics.press()
                         player.togglePlay()
@@ -48,12 +56,8 @@ struct MiniPlayer: View {
             .shadow(color: .black.opacity(0.38), radius: 18, y: 8)
             .padding(.horizontal, 12)
             .padding(.bottom, 6)
-            .contentShape(Rectangle())
-            .onTapGesture(perform: open)
-            .swipeToSkip(threshold: 60, exclusive: true)
         }
     }
-
 }
 
 /// The thin progress line: the only part of the mini player that redraws every tick.
