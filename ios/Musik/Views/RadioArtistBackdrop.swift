@@ -26,10 +26,7 @@ struct RadioArtistBackdrop: View {
     var body: some View {
         GeometryReader { geometry in
             ZStack {
-                MusicMist(colors: presentation.colors, animate: animate, audioActive: isPlaying) { active in
-                    let levels = meter.read(requestSamples: active)
-                    return MusicMist.Light(glow: CGFloat(levels.level), accent: CGFloat(levels.bass))
-                }
+                MusicMist(colors: presentation.colors, animate: animate, isPlaying: isPlaying, meter: meter)
 
                 if let current = presentation.portrait {
                     portrait(current.image, width: geometry.size.width * 0.76, height: geometry.size.height)

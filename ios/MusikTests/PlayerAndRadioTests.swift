@@ -65,6 +65,18 @@ final class PlayerAndRadioTests: XCTestCase {
         XCTAssertLessThan(settled.level, 0.02)
     }
 
+    func testPassiveMistDoesNotCancelOtherCardsAudioSampling() {
+        let meter = PlaybackAudioMeter()
+        _ = meter.read(requestSamples: true, at: 10)
+        _ = meter.read(requestSamples: false, at: 10.04)
+        XCTAssertTrue(meter.isRequested(at: 10.10))
+
+        _ = meter.read(requestSamples: true, at: 10.12)
+        _ = meter.read(requestSamples: false, at: 10.16)
+        XCTAssertTrue(meter.isRequested(at: 10.20))
+        XCTAssertFalse(meter.isRequested(at: 10.30))
+    }
+
     func testRecapLightFollowsClipTimeAndSeparatesBassFromLoudness() throws {
         let sampleRate = 24_000.0
         let length = AVAudioFrameCount(sampleRate * 2.6)

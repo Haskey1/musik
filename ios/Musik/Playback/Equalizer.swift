@@ -190,16 +190,16 @@ final class PlaybackAudioMeter: @unchecked Sendable {
     private var sampledAt: CFTimeInterval = 0
     private var levels = PlaybackAudioLevels()
 
-    func read(requestSamples: Bool) -> PlaybackAudioLevels {
-        let now = CACurrentMediaTime()
+    func read(requestSamples: Bool, at now: CFTimeInterval = CACurrentMediaTime()) -> PlaybackAudioLevels {
         os_unfair_lock_lock(&lock)
         defer { os_unfair_lock_unlock(&lock) }
-        requestedUntil = requestSamples ? now + 0.15 : 0
+        // A passive frame must not cancel another view's request for the same item.
+        if requestSamples { requestedUntil = now + 0.15 }
         let quietTime = Float(now - sampledAt) - Self.sampleGrace
         return levels.easing(toward: PlaybackAudioLevels(), elapsed: quietTime)
     }
 
-    fileprivate func isRequested(at now: CFTimeInterval) -> Bool {
+    func isRequested(at now: CFTimeInterval) -> Bool {
         guard os_unfair_lock_trylock(&lock) else { return false }
         defer { os_unfair_lock_unlock(&lock) }
         return now < requestedUntil

@@ -167,6 +167,16 @@ struct MusicMist: View {
     }
 }
 
+extension MusicMist {
+    init(colors: MistPaletteTransition, animate: Bool, style: Style = .radio,
+         isPlaying: Bool, meter: PlaybackAudioMeter) {
+        self.init(colors: colors, animate: animate, style: style, audioActive: isPlaying) { active in
+            let levels = meter.read(requestSamples: active)
+            return Light(glow: CGFloat(levels.level), accent: CGFloat(levels.bass))
+        }
+    }
+}
+
 /// Bake soft, irregular opacity once. Each animation frame only moves and tints
 /// these small textures, without evaluating noise or applying a screen-sized blur.
 private struct MusicMistTextures: Sendable {

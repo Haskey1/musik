@@ -21,6 +21,7 @@ private struct CachedRecapClip {
 }
 
 struct YearRecapBanner: View {
+    @EnvironmentObject private var player: PlayerController
     let year: Int
     let animate: Bool
     @ObservedObject var radioBackdrop: RadioBackdropPresentation
@@ -51,7 +52,8 @@ struct YearRecapBanner: View {
             .foregroundStyle(Theme.cream)
             .background {
                 ZStack {
-                    MusicMist(colors: radioBackdrop.colors, animate: animate, style: .banner)
+                    MusicMist(colors: radioBackdrop.colors, animate: animate, style: .banner,
+                              isPlaying: player.isPlaying, meter: player.audioMeter)
                     LinearGradient(colors: [.black.opacity(0.5), .clear],
                                    startPoint: .leading, endPoint: .trailing)
                 }
