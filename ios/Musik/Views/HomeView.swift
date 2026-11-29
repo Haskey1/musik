@@ -363,11 +363,12 @@ private struct RadioCard: View {
     ]
 
     private var radioOn: Bool { player.current != nil && !player.fixed && !player.offlineMode }
+    private var radioPlaying: Bool { radioOn && player.isPlaying }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             ZStack(alignment: .leading) {
-                RadioArtistBackdrop(artist: heroArtist, fallbackTrackId: fallbackTrackId)
+                RadioArtistBackdrop(artist: heroArtist, fallbackTrackId: fallbackTrackId, isPlaying: radioPlaying)
                     .allowsHitTesting(false)
 
                 VStack(alignment: .leading, spacing: 12) {
@@ -388,8 +389,8 @@ private struct RadioCard: View {
                             Haptics.press()
                             if radioOn { player.togglePlay() } else { player.startRadio() }
                         } label: {
-                            Label(radioOn && player.isPlaying ? "Пауза радио" : "Включить радио",
-                                  systemImage: radioOn && player.isPlaying ? "pause.fill" : "play.fill")
+                            Label(radioPlaying ? "Пауза радио" : "Включить радио",
+                                  systemImage: radioPlaying ? "pause.fill" : "play.fill")
                                 .font(.subheadline.weight(.semibold))
                                 .frame(minWidth: 146, minHeight: 20)
                         }

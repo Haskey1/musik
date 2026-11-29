@@ -12,6 +12,7 @@ struct RadioArtistBackdrop: View {
 
     let artist: String?
     let fallbackTrackId: Int?
+    let isPlaying: Bool
 
     @State private var artistImage: UIImage?
     @State private var fallbackImage: UIImage?
@@ -44,6 +45,8 @@ struct RadioArtistBackdrop: View {
                 .frame(width: geometry.size.width * 0.85, height: geometry.size.height * 0.55)
                 .blur(radius: 45)
                 .offset(x: geometry.size.width * 0.18, y: geometry.size.height * 0.16)
+
+            RadioLightWaves(isPlaying: isPlaying)
 
             if suitable, let artistImage {
                 ZStack {
@@ -151,6 +154,72 @@ struct RadioArtistBackdrop: View {
               let url = ImageLoader.shared.api?.artworkURL(trackId: fallbackTrackId, width: 640),
               let image = await ImageLoader.shared.image(url) else { return }
         withAnimation(.easeOut(duration: 0.35)) { fallbackImage = image }
+    }
+}
+
+private struct RadioLightWaves: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var isVisible = false
+
+    let isPlaying: Bool
+
+    var body: some View {
+        let paused = reduceMotion || !isVisible || scenePhase != .active
+        TimelineView(.animation(minimumInterval: 1.0 / 30, paused: paused)) { timeline in
+            let cycle: TimeInterval = 14
+            let seconds = timeline.date.timeIntervalSinceReferenceDate
+            let phase = reduceMotion ? 0 : CGFloat(seconds.truncatingRemainder(dividingBy: cycle) / cycle * 2 * .pi)
+            Canvas { context, size in
+                drawWaves(in: context, size: size, phase: phase)
+            }
+        }
+        .opacity(isPlaying ? 1 : 0.52)
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.65), value: isPlaying)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+        .onAppear { isVisible = true }
+        .onDisappear { isVisible = false }
+    }
+
+    private func drawWaves(in context: GraphicsContext, size: CGSize, phase: CGFloat) {
+        let span = min(size.width, size.height)
+        let center = CGPoint(x: size.width * 0.73, y: size.height * 0.47)
+        let bounds = Path(CGRect(origin: .zero, size: size))
+
+        context.fill(bounds, with: .radialGradient(
+            Gradient(colors: [Theme.cream.opacity(0.56), Theme.accentBright.opacity(0.28), .clear]),
+            center: CGPoint(x: center.x + span * 0.12 * cos(phase),
+                            y: center.y + span * (0.1 * sin(phase) - 0.14)),
+            startRadius: 0, endRadius: span * 0.49
+        ))
+        context.fill(bounds, with: .radialGradient(
+            Gradient(colors: [Theme.teal.opacity(0.82), .clear]),
+            center: CGPoint(x: center.x + span * (0.21 - 0.09 * sin(phase)),
+                            y: center.y + span * (0.25 + 0.12 * cos(phase))),
+            startRadius: 0, endRadius: span * 0.51
+        ))
+
+        // Each contour bends at a different phase, so the spacing moves with the light.
+        for index in 0..<7 {
+            let offset = CGFloat(index - 3)
+            let bend = sin(phase + offset * 0.36)
+            var wave = Path()
+            wave.move(to: CGPoint(x: center.x - span * 0.57,
+                                  y: center.y + span * (0.43 + 0.035 * offset)))
+            wave.addCurve(to: CGPoint(x: center.x + span * 0.48,
+                                      y: center.y + span * (-0.56 + 0.05 * offset)),
+                          control1: CGPoint(x: center.x - span * 0.45,
+                                            y: center.y + span * (-0.11 + 0.1 * bend + 0.055 * offset)),
+                          control2: CGPoint(x: center.x + span * (0.32 + 0.1 * bend),
+                                            y: center.y + span * (0.29 + 0.05 * offset)))
+            let highlight = index == 3
+            context.stroke(wave, with: .linearGradient(
+                Gradient(colors: [.clear, Theme.cream.opacity(highlight ? 0.55 : 0.27), .clear]),
+                startPoint: CGPoint(x: center.x - span * 0.44, y: center.y + span * 0.15),
+                endPoint: CGPoint(x: center.x + span * 0.39, y: center.y - span * 0.34)
+            ), lineWidth: highlight ? 1.6 : 0.8)
+        }
     }
 }
 
