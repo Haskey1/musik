@@ -54,7 +54,7 @@ struct RadioMist: View {
             let elapsed = timeline.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 18)
             let phase = reduceMotion ? 0 : CGFloat(elapsed / 18 * 2 * .pi)
             let palette = paused ? colors.target : colors.palette(at: timeline.date)
-            let levels = isPlaying && !paused ? meter.read() : PlaybackAudioLevels()
+            let levels = reduceMotion ? PlaybackAudioLevels() : meter.read(requestSamples: isPlaying && !paused)
             Canvas(opaque: true) { context, size in
                 draw(in: context, size: size, phase: phase, palette: palette, levels: levels)
             }
@@ -74,9 +74,9 @@ struct RadioMist: View {
         let level = CGFloat(levels.level)
         let bass = CGFloat(levels.bass)
         let bounds = Path(CGRect(origin: .zero, size: size))
-        let warm = Color(hue: palette.primary, saturation: 0.74, brightness: 0.96)
-        let cool = Color(hue: palette.secondary, saturation: 0.62, brightness: 0.87)
-        let light = Color(hue: palette.primary, saturation: 0.43, brightness: 1)
+        let warm = Color(hue: palette.primary, saturation: 0.76, brightness: 0.99)
+        let cool = Color(hue: palette.secondary, saturation: 0.66, brightness: 0.95)
+        let light = Color(hue: palette.primary, saturation: 0.36, brightness: 1)
 
         context.fill(bounds, with: .linearGradient(
             Gradient(colors: [Color(hue: palette.primary, saturation: 0.56, brightness: 0.26),
@@ -88,8 +88,13 @@ struct RadioMist: View {
         let core = CGPoint(x: size.width * 0.65 + span * 0.14 * sin(phase),
                            y: size.height * 0.31 + span * 0.07 * cos(2 * phase))
         context.fill(bounds, with: .radialGradient(
-            Gradient(colors: [light.opacity(0.30 + 0.24 * Double(bass)), warm.opacity(0.20), .clear]),
-            center: core, startRadius: 0, endRadius: span * (0.43 + 0.17 * bass)
+            Gradient(stops: [
+                .init(color: light.opacity(0.42 + 0.32 * Double(bass)), location: 0),
+                .init(color: warm.opacity(0.27 + 0.15 * Double(bass)), location: 0.39),
+                .init(color: cool.opacity(0.12), location: 0.72),
+                .init(color: .clear, location: 1),
+            ]),
+            center: core, startRadius: 0, endRadius: span * (0.48 + 0.21 * bass)
         ))
 
         // Three clouds drift at different depths. Bass expands the warm core, while
@@ -99,10 +104,10 @@ struct RadioMist: View {
                       at: CGPoint(x: size.width * 0.77 + span * 0.16 * cos(phase + 1.2),
                                   y: size.height * 0.44 + span * 0.15 * sin(phase + 0.7)),
                       width: span * (1.85 + 0.24 * level), height: span * 1.54,
-                      angle: -24 + 19 * sin(phase), opacity: 0.47 + 0.28 * Double(level))
+                      angle: -24 + 19 * sin(phase), opacity: 0.50 + 0.32 * Double(level))
             drawCloud(textures.core, in: context, tint: light, at: core,
-                      width: span * (1.31 + 0.38 * bass), height: span * (1.27 + 0.26 * bass),
-                      angle: 18 * cos(phase), opacity: 0.53 + 0.23 * Double(bass))
+                      width: span * (1.31 + 0.47 * bass), height: span * (1.27 + 0.31 * bass),
+                      angle: 18 * cos(phase), opacity: 0.56 + 0.30 * Double(bass))
             drawCloud(textures.outer, in: context, tint: warm,
                       at: CGPoint(x: size.width * 0.60 - span * 0.14 * cos(phase),
                                   y: size.height * 0.65 + span * 0.07 * sin(2 * phase)),

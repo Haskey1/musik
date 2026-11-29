@@ -167,23 +167,36 @@ final class EQState: @unchecked Sendable {
 struct PlaybackAudioLevels {
     var level: Float = 0
     var bass: Float = 0
+
+    /// Smooth the visual envelope. Kicks rise a little faster than the full signal,
+    /// and both dim more slowly so the light lingers between beats.
+    func easing(toward sample: Self, elapsed: Float) -> Self {
+        guard elapsed > 0 else { return self }
+        func blend(_ previous: Float, _ next: Float, attack: Float, release: Float) -> Float {
+            let timeConstant = next > previous ? attack : release
+            return next + (previous - next) * exp(-elapsed / timeConstant)
+        }
+        return Self(level: blend(level, sample.level, attack: 0.12, release: 0.34),
+                    bass: blend(bass, sample.bass, attack: 0.085, release: 0.27))
+    }
 }
 
 /// One meter per item. Visible frames request samples briefly, and the audio callback
 /// skips metering if nobody is reading or if the shared state is momentarily locked.
 final class PlaybackAudioMeter: @unchecked Sendable {
+    private static let sampleGrace: Float = 0.065
     private var lock = os_unfair_lock()
     private var requestedUntil: CFTimeInterval = 0
     private var sampledAt: CFTimeInterval = 0
     private var levels = PlaybackAudioLevels()
 
-    func read() -> PlaybackAudioLevels {
+    func read(requestSamples: Bool) -> PlaybackAudioLevels {
         let now = CACurrentMediaTime()
         os_unfair_lock_lock(&lock)
         defer { os_unfair_lock_unlock(&lock) }
-        requestedUntil = now + 0.15
-        let decay = Float(max(0, 1 - max(0, now - sampledAt - 0.05) / 0.18))
-        return PlaybackAudioLevels(level: levels.level * decay, bass: levels.bass * decay)
+        requestedUntil = requestSamples ? now + 0.15 : 0
+        let quietTime = Float(now - sampledAt) - Self.sampleGrace
+        return levels.easing(toward: PlaybackAudioLevels(), elapsed: quietTime)
     }
 
     fileprivate func isRequested(at now: CFTimeInterval) -> Bool {
@@ -195,13 +208,10 @@ final class PlaybackAudioMeter: @unchecked Sendable {
     fileprivate func publish(_ sample: PlaybackAudioLevels, at now: CFTimeInterval) {
         guard os_unfair_lock_trylock(&lock) else { return }
         defer { os_unfair_lock_unlock(&lock) }
+        guard now < requestedUntil else { return }
         let elapsed = Float(max(0, now - sampledAt))
-        func envelope(_ previous: Float, _ next: Float) -> Float {
-            let timeConstant: Float = next > previous ? 0.025 : 0.14
-            return next + (previous - next) * exp(-elapsed / timeConstant)
-        }
-        levels.level = envelope(levels.level, sample.level)
-        levels.bass = envelope(levels.bass, sample.bass)
+        let aged = levels.easing(toward: PlaybackAudioLevels(), elapsed: elapsed - Self.sampleGrace)
+        levels = aged.easing(toward: sample, elapsed: min(elapsed, 1.0 / 20))
         sampledAt = now
     }
 }

@@ -31,4 +31,20 @@ final class PlayerAndRadioTests: XCTestCase {
         XCTAssertLessThan(min(middleHue, 1 - middleHue), 0.0001)
         XCTAssertEqual(transition.palette(at: start.addingTimeInterval(1)).primary, target.primary, accuracy: 0.0001)
     }
+
+    func testRadioLightAccentsBuildAndDecayOverSeveralFrames() {
+        let quiet = PlaybackAudioLevels()
+        let loud = PlaybackAudioLevels(level: 1, bass: 1)
+        let firstFrame = quiet.easing(toward: loud, elapsed: 1.0 / 30)
+        let accent = quiet.easing(toward: loud, elapsed: 0.16)
+        let firstFrameAfter = accent.easing(toward: quiet, elapsed: 1.0 / 30)
+        let settled = accent.easing(toward: quiet, elapsed: 1.5)
+
+        XCTAssertLessThan(firstFrame.bass, 0.4)
+        XCTAssertGreaterThan(firstFrame.bass, firstFrame.level)
+        XCTAssertGreaterThan(accent.bass, 0.8)
+        XCTAssertGreaterThan(firstFrameAfter.bass, accent.bass * 0.8)
+        XCTAssertLessThan(settled.bass, 0.02)
+        XCTAssertLessThan(settled.level, 0.02)
+    }
 }
