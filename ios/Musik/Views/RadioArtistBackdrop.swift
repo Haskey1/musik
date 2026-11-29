@@ -26,7 +26,10 @@ struct RadioArtistBackdrop: View {
     var body: some View {
         GeometryReader { geometry in
             ZStack {
-                RadioMist(isPlaying: isPlaying, animate: animate, meter: meter, colors: presentation.colors)
+                MusicMist(colors: presentation.colors, animate: animate, audioActive: isPlaying) { active in
+                    let levels = meter.read(requestSamples: active)
+                    return MusicMist.Light(glow: CGFloat(levels.level), accent: CGFloat(levels.bass))
+                }
 
                 if let current = presentation.portrait {
                     portrait(current.image, width: geometry.size.width * 0.76, height: geometry.size.height)
@@ -98,7 +101,7 @@ final class RadioBackdropPresentation: ObservableObject {
     }
 
     @Published private(set) var portrait: Portrait?
-    @Published private(set) var colors = RadioPaletteTransition()
+    @Published private(set) var colors = MistPaletteTransition()
 
     private var resolvedPortraitSource: PortraitSource?
     private var resolvedPaletteTrack: Int?
@@ -145,10 +148,9 @@ final class RadioBackdropPresentation: ObservableObject {
         let tint = await CoverColor.color(for: trackId)
         guard !Task.isCancelled else { return }
         resolvedPaletteTrack = tint == nil ? nil : trackId
-        let next = RadioPalette(tint: tint)
+        let next = MistPalette(tint: tint)
         guard next != colors.target else { return }
-        let now = Date()
-        colors = RadioPaletteTransition(previous: colors.palette(at: now), target: next, startedAt: now)
+        colors = colors.moving(to: next)
     }
 
     private func setPortrait(_ next: Portrait?, animated: Bool) {

@@ -16,45 +16,65 @@ private struct RecapClip: Decodable { let audio: Data }
 
 struct YearRecapBanner: View {
     let year: Int
+    let animate: Bool
     let open: () -> Void
 
     var body: some View {
         Button(action: open) {
-            HStack {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("Твой \(String(year))").font(.display(25))
-                    Text("Смотреть итоги").font(.subheadline.weight(.semibold))
+            HStack(spacing: 14) {
+                VStack(alignment: .leading, spacing: 5) {
+                    Text("Твой \(String(year))")
+                        .font(.display(26))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                    Text("Смотреть итоги")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(Theme.cream.opacity(0.84))
                 }
-                Spacer()
-                Image(systemName: "arrow.up.right").font(.title3.bold())
+                Spacer(minLength: 0)
+                Image(systemName: "arrow.up.right")
+                    .font(.system(size: 16, weight: .semibold))
+                    .frame(width: 42, height: 42)
+                    .background(Color.black.opacity(0.24), in: Circle())
+                    .overlay(Circle().strokeBorder(.white.opacity(0.22)))
+                    .accessibilityHidden(true)
             }
-            .padding(19)
+            .padding(.horizontal, 19)
+            .padding(.vertical, 16)
             .foregroundStyle(Theme.cream)
             .background {
                 ZStack {
-                    LinearGradient(colors: [Color(hex: 0x49251C), Color(hex: 0x9C441E), Theme.accent],
-                                   startPoint: .bottomLeading, endPoint: .topTrailing)
-                    RecapSilk(tint: Theme.accentBright)
+                    MusicMist(colors: MistPaletteTransition(target: RecapPage.intro.palette),
+                              animate: animate, style: .banner)
+                    LinearGradient(colors: [.black.opacity(0.5), .clear],
+                                   startPoint: .leading, endPoint: .trailing)
                 }
             }
-            .clipShape(RoundedRectangle(cornerRadius: 24))
+            .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 24).strokeBorder(.white.opacity(0.15)))
+            .contentShape(RoundedRectangle(cornerRadius: 24))
         }
         .buttonStyle(.plain)
+        .accessibilityElement(children: .combine)
     }
 }
 
 private enum RecapPage: Int, CaseIterable {
     case intro, time, track, tracks, artist, artists, finish
 
-    var tint: Color {
+    var palette: MistPalette {
         switch self {
-        case .intro, .finish: Theme.accent
-        case .time: Color(hex: 0xBA4930)
-        case .artist, .artists: Color(hex: 0x9C3271)
-        case .tracks: Color(hex: 0x6744B6)
-        case .track: Theme.love
+        case .intro: return MistPalette(primary: 0.08, secondary: 0.96)
+        case .time: return MistPalette(primary: 0.13, secondary: 0.05)
+        case .track: return MistPalette(primary: 0.97, secondary: 0.08)
+        case .tracks: return MistPalette(primary: 0.72, secondary: 0.88)
+        case .artist: return MistPalette(primary: 0.49, secondary: 0.60)
+        case .artists: return MistPalette(primary: 0.82, secondary: 0.55)
+        case .finish: return MistPalette(primary: 0.06, secondary: 0.88)
         }
     }
+
+    var accent: Color { Color(hue: palette.primary, saturation: 0.34, brightness: 1) }
 }
 
 struct YearRecapView: View {
@@ -75,6 +95,8 @@ struct YearRecapView: View {
     @State private var holding = false
     @State private var restoreMusic = false
     @State private var audio: AVAudioPlayer?
+    @State private var clipMeter = RecapClipMeter()
+    @State private var mistColors = MistPaletteTransition(target: RecapPage.intro.palette)
     @State private var clips: [Int: Data] = [:]
 
     private var pages: [RecapPage] {
@@ -101,28 +123,48 @@ struct YearRecapView: View {
 
     var body: some View {
         ZStack {
-            Theme.background.ignoresSafeArea()
-            RadialGradient(colors: [page.tint.opacity(0.66), .clear], center: .topTrailing,
-                           startRadius: 0, endRadius: 460).ignoresSafeArea()
-            RecapSilk(tint: page.tint).ignoresSafeArea()
-            VStack(spacing: 10) {
+            MusicMist(colors: mistColors, animate: !holding && !paused, style: .recap,
+                      audioActive: page != .intro && page != .finish && !muted) { active in
+                clipMeter.read(from: active ? audio : nil)
+            }
+            .ignoresSafeArea()
+            LinearGradient(stops: [
+                .init(color: Theme.background.opacity(0.62), location: 0),
+                .init(color: Theme.background.opacity(0.1), location: 0.35),
+                .init(color: Theme.background.opacity(0.48), location: 0.71),
+                .init(color: Theme.background.opacity(0.96), location: 1),
+            ], startPoint: .top, endPoint: .bottom)
+            .ignoresSafeArea()
+            .allowsHitTesting(false)
+
+            VStack(spacing: 8) {
                 header
                 if let recap {
                     GeometryReader { geometry in
                         ZStack {
-                            content(recap, height: geometry.size.height)
-                                .id(page)
-                                .transition(reduceMotion ? .opacity : .asymmetric(
-                                    insertion: .scale(scale: 0.83).combined(with: .offset(x: 145 * direction)).combined(with: .opacity),
-                                    removal: .offset(x: -145 * direction).combined(with: .opacity)))
+                            ScrollView {
+                                content(recap, size: geometry.size)
+                                    .frame(maxWidth: 480)
+                                    .frame(minHeight: geometry.size.height)
+                                    .frame(maxWidth: .infinity)
+                            }
+                            .scrollIndicators(.hidden)
+                            .id(page)
+                            .transition(reduceMotion ? .opacity : .asymmetric(
+                                insertion: .offset(x: 54 * direction, y: 10).combined(with: .opacity),
+                                removal: .offset(x: -42 * direction, y: -6).combined(with: .opacity)))
                         }
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .offset(x: drag * 0.8)
+                        .offset(x: reduceMotion ? 0 : drag * 0.48)
                         .contentShape(Rectangle())
                         .simultaneousGesture(DragGesture(minimumDistance: 18)
-                            .updating($drag) { value, state, _ in state = value.translation.width }
+                            .updating($drag) { value, state, _ in
+                                if abs(value.translation.width) > abs(value.translation.height) {
+                                    state = value.translation.width
+                                }
+                            }
                             .onEnded { value in
-                                if abs(value.translation.width) > 45 {
+                                if abs(value.translation.width) > max(45, abs(value.translation.height)) {
                                     move(value.translation.width < 0 ? 1 : -1)
                                 }
                             })
@@ -146,6 +188,7 @@ struct YearRecapView: View {
             }
             .padding(.horizontal, 20)
             .padding(.vertical, 12)
+            .frame(maxWidth: 560)
         }
         .foregroundStyle(Theme.cream)
         .preferredColorScheme(.dark)
@@ -168,6 +211,7 @@ struct YearRecapView: View {
             }
         }
         .onChange(of: scene) { _ in updateAudio() }
+        .onChange(of: reduceMotion) { audio?.isMeteringEnabled = !$0 && !muted }
         .onDisappear {
             audio?.stop()
             if restoreMusic { player.resume() }
@@ -181,8 +225,8 @@ struct YearRecapView: View {
                     ForEach(pages.indices, id: \.self) { i in
                         Button { select(i) } label: {
                             GeometryReader { proxy in
-                                Capsule().fill(Color.white.opacity(0.24))
-                                Capsule().fill(Theme.accentBright)
+                                Capsule().fill(Color.white.opacity(0.23))
+                                Capsule().fill(pages[i].accent)
                                     .frame(width: proxy.size.width * (i < index ? 1 : i == index ? min(progress, 1) : 0))
                             }
                             .frame(height: 4)
@@ -198,6 +242,7 @@ struct YearRecapView: View {
                 Spacer()
                 Button {
                     muted.toggle()
+                    audio?.isMeteringEnabled = !muted && !reduceMotion
                     updateAudio()
                 } label: { Image(systemName: muted ? "speaker.slash.fill" : "speaker.wave.2.fill").frame(width: 44, height: 44) }
                     .accessibilityLabel(muted ? "Включить звук" : "Выключить звук")
@@ -224,119 +269,233 @@ struct YearRecapView: View {
                 .accessibilityLabel("Следующий слайд")
         }
         .buttonStyle(.plain)
-        .background(.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 18))
+        .modifier(RecapGlass(radius: 22))
     }
 
     @ViewBuilder
-    private func content(_ recap: RecapPayload, height: CGFloat) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Spacer(minLength: 0)
+    private func content(_ recap: RecapPayload, size: CGSize) -> some View {
+        let height = size.height
+        let featureSide = max(0, min(290, height * 0.52, size.width - 16))
+        VStack(spacing: 16) {
+            Spacer(minLength: 8)
             switch page {
             case .intro:
-                coverFan(recap.stats.tracks, height: height)
-                Text("Твой\n\(String(recap.year))").font(.display(79)).minimumScaleFactor(0.62).lineLimit(2)
-                Text("У каждого года есть своё звучание").font(.title3)
-                Spacer(minLength: 0)
-                Button("Начать →") { move(1) }.buttonStyle(PrimaryButtonStyle())
-            case .time:
-                coverFan(recap.stats.tracks, height: height)
-                Text("Музыка была рядом").font(.display(28))
-                Text(Int(recap.stats.listenedSeconds / 60).formatted()).font(.display(76)).minimumScaleFactor(0.5).lineLimit(1)
-                Text("минут с музыкой").font(.title2)
-                if recap.stats.listenedSeconds >= 3600 {
-                    Text("Если включить всё подряд — \(Int(recap.stats.listenedSeconds / 3600)) ч \(Int(recap.stats.listenedSeconds / 60) % 60) мин").font(.headline)
+                coverFan(recap.stats.tracks, side: min(106, height * 0.24))
+                VStack(spacing: 0) {
+                    Text("Твой").font(.title2.weight(.semibold)).foregroundStyle(page.accent)
+                    Text(String(recap.year))
+                        .font(.display(88))
+                        .minimumScaleFactor(0.66)
+                        .lineLimit(1)
+                        .accessibilityAddTraits(.isHeader)
                 }
-                Text("Прослушиваний за год · \(recap.stats.plays.formatted())").foregroundStyle(Theme.muted)
+                Text("У каждого года есть своё звучание")
+                    .font(.title3)
+                    .foregroundStyle(Theme.cream.opacity(0.86))
+                Button { move(1) } label: {
+                    Label("Начать", systemImage: "arrow.right").frame(minWidth: 116)
+                }
+                .buttonStyle(PrimaryButtonStyle())
+            case .time:
+                let minutes = Int(recap.stats.listenedSeconds / 60)
+                Text("Музыка была рядом").font(.display(34)).accessibilityAddTraits(.isHeader)
+                VStack(spacing: 3) {
+                    Text(minutes.formatted())
+                        .font(.display(80))
+                        .monospacedDigit()
+                        .minimumScaleFactor(0.45)
+                        .lineLimit(1)
+                        .foregroundStyle(page.accent)
+                    Text("минут с музыкой").font(.title2.weight(.semibold))
+                }
+                .accessibilityElement(children: .combine)
+                VStack(spacing: 7) {
+                    Text("Прослушиваний за год · \(recap.stats.plays.formatted())").font(.headline)
+                    if minutes >= 60 {
+                        Text("Если включить всё подряд — \(minutes / 60) ч \(minutes % 60) мин")
+                            .font(.subheadline)
+                            .foregroundStyle(Theme.cream.opacity(0.80))
+                    }
+                }
+                .padding(16)
+                .frame(maxWidth: .infinity)
+                .modifier(RecapGlass(radius: 22))
             case .track:
                 if let track = recap.stats.tracks.first {
-                    Text("Твой трек года").font(.display(28))
-                    ArtworkView(trackId: track.trackId, size: 640, fallback: track.title, cornerRadius: 22)
-                        .frame(width: min(290, height * 0.47))
-                    Text(track.title).font(.display(28)).lineLimit(2)
-                    Text(track.artist).foregroundStyle(Theme.muted)
-                    Text("Прослушиваний · \(track.count.formatted())").font(.headline)
+                    featureCard(heading: "Твой трек года", title: track.title, artist: track.artist,
+                                count: track.count, trackId: track.trackId, side: featureSide)
                 }
             case .artist:
                 if let artist = recap.stats.artists.first, let track = recap.artistTrack {
-                    Text("Твой артист года").font(.display(28))
-                    Text(artist.artist).font(.display(46)).minimumScaleFactor(0.6).lineLimit(2)
-                    ArtworkView(trackId: track.trackId, size: 640, fallback: artist.artist, cornerRadius: 28,
+                    featureCard(heading: "Твой артист года", title: artist.artist, count: artist.count,
+                                trackId: track.trackId, side: featureSide,
                                 photo: ArtistPhotos.shared.url(for: artist.artist, width: 640, api: app.api))
-                        .frame(width: min(290, height * 0.47))
-                    Text("Прослушиваний · \(artist.count.formatted())").font(.headline)
                 }
             case .tracks:
-                Text("Твой хит-парад").font(.display(38))
-                Text("Песни, к которым ты возвращался чаще всего.")
-                ForEach(Array(recap.stats.tracks.prefix(5).enumerated()), id: \.offset) { rank, item in
-                    HStack(spacing: 12) {
-                        Text(String(rank + 1)).font(.display(26)).frame(width: 30)
-                        ArtworkView(trackId: item.trackId, fallback: item.title, cornerRadius: 8)
-                            .frame(width: min(55, height * 0.09))
-                        VStack(alignment: .leading) {
-                            Text(item.title).font(.headline).lineLimit(1)
-                            Text(item.artist).font(.caption).lineLimit(1)
+                VStack(alignment: .leading, spacing: 13) {
+                    listHeading("Твой хит-парад", subtitle: "Песни, к которым ты возвращался чаще всего.")
+                    VStack(spacing: 0) {
+                        ForEach(Array(recap.stats.tracks.prefix(5).enumerated()), id: \.offset) { rank, item in
+                            if rank > 0 { rowDivider }
+                            rankedRow(rank + 1, title: item.title, subtitle: item.artist,
+                                      trackId: item.trackId, count: item.count)
                         }
-                        Spacer()
-                        Text("×" + String(item.count)).font(.caption.bold())
                     }
+                    .modifier(RecapGlass(radius: 22))
                 }
             case .artists:
-                Text("Твои люди").font(.display(42))
-                Text("Эти голоса звучали у тебя чаще других.")
-                ForEach(Array(recap.stats.artists.prefix(3).enumerated()), id: \.offset) { rank, item in
-                    HStack(spacing: 14) {
-                        Text(String(rank + 1)).font(.display(30))
-                        ArtworkView(trackId: recap.stats.tracks.first { $0.artist == item.artist }?.trackId,
-                                    fallback: item.artist, photo: ArtistPhotos.shared.url(for: item.artist, width: 320, api: app.api))
-                            .frame(width: min(76, height * 0.14)).clipShape(Circle())
-                        VStack(alignment: .leading) {
-                            Text(item.artist).font(.title2.bold()).lineLimit(2)
-                            Text("Прослушиваний · " + String(item.count)).font(.caption)
+                VStack(alignment: .leading, spacing: 13) {
+                    listHeading("Твои люди", subtitle: "Эти голоса звучали у тебя чаще других.")
+                    VStack(spacing: 0) {
+                        ForEach(Array(recap.stats.artists.prefix(3).enumerated()), id: \.offset) { rank, item in
+                            if rank > 0 { rowDivider }
+                            rankedRow(rank + 1, title: item.artist,
+                                      trackId: recap.stats.tracks.first { $0.artist == item.artist }?.trackId,
+                                      count: item.count, isArtist: true,
+                                      photo: ArtistPhotos.shared.url(for: item.artist, width: 320, api: app.api))
                         }
                     }
+                    .modifier(RecapGlass(radius: 22))
                 }
             case .finish:
-                Text("Так звучал\nтвой \(String(recap.year))").font(.display(47)).minimumScaleFactor(0.6)
-                if let track = recap.stats.tracks.first {
-                    coverFan(recap.stats.tracks, height: height * 0.7)
-                    Text("\(Int(recap.stats.listenedSeconds / 60).formatted()) минут вместе").font(.title3.bold())
-                    Text("Трек года — \(track.title)").font(.headline).lineLimit(2)
-                    if let artist = recap.stats.artists.first { Text("Артист года — \(artist.artist)").lineLimit(2) }
-                    Button("Слушать плейлист года") {
-                        restoreMusic = false
-                        audio?.stop()
-                        player.play(["track_ids": recap.stats.tracks.map(\.trackId), "name": "Твой \(recap.year)"])
-                        dismiss()
-                    }
-                    .buttonStyle(PrimaryButtonStyle())
-                    SwiftUI.ShareLink(item: "Мой \(recap.year) в musik · \(Int(recap.stats.listenedSeconds / 60)) мин музыки · \(track.title) — \(track.artist)") {
-                        Label("Поделиться итогами", systemImage: "square.and.arrow.up")
-                    }
-                } else {
-                    Text("В истории пока нет треков за этот год.").foregroundStyle(Theme.muted)
-                }
-                Button("Смотреть снова") { select(0) }.padding(.top, 4)
+                summary(recap, height: height)
             }
-            Spacer(minLength: 0)
+            Spacer(minLength: 8)
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+        .frame(maxWidth: .infinity)
+        .multilineTextAlignment(.center)
         .onLongPressGesture(minimumDuration: 0.22, maximumDistance: 15, perform: {}, onPressingChanged: { active in
             holding = active
             updateAudio()
         })
     }
 
-    private func coverFan(_ tracks: [ListeningTrack], height: CGFloat) -> some View {
-        HStack(spacing: -18) {
-            ForEach(Array(tracks.prefix(3).enumerated()), id: \.offset) { i, item in
-                ArtworkView(trackId: item.trackId, fallback: item.title, cornerRadius: 12)
-                    .frame(width: min(120, height * 0.19))
-                    .rotationEffect(.degrees(Double(i - 1) * 9))
-                    .shadow(radius: 6)
+    private func featureCard(heading: String, title: String, artist: String? = nil, count: Int,
+                             trackId: Int, side: CGFloat, photo: URL? = nil) -> some View {
+        VStack(spacing: 16) {
+            Text(heading).font(.title3.weight(.semibold)).foregroundStyle(page.accent)
+                .accessibilityAddTraits(.isHeader)
+            ArtworkView(trackId: trackId, size: 640, fallback: title, cornerRadius: 24, photo: photo)
+                .frame(width: side)
+                .overlay(RoundedRectangle(cornerRadius: 24).strokeBorder(.white.opacity(0.25)))
+                .padding(6)
+                .background(page.accent.opacity(0.15), in: RoundedRectangle(cornerRadius: 30))
+                .overlay(RoundedRectangle(cornerRadius: 30).strokeBorder(.white.opacity(0.14)))
+                .shadow(color: .black.opacity(0.34), radius: 18, y: 8)
+                .accessibilityHidden(true)
+            VStack(spacing: 4) {
+                Text(title).font(.display(39)).minimumScaleFactor(0.58).lineLimit(2)
+                if let artist { Text(artist).font(.headline).foregroundStyle(Theme.cream.opacity(0.80)) }
             }
+            Text("Прослушиваний · \(count.formatted())")
+                .font(.subheadline.weight(.semibold))
+                .padding(.horizontal, 15)
+                .padding(.vertical, 9)
+                .modifier(RecapGlass(radius: 22))
         }
+    }
+
+    private func listHeading(_ title: String, subtitle: String) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(title).font(.display(38)).accessibilityAddTraits(.isHeader)
+            Text(subtitle).font(.subheadline).foregroundStyle(Theme.cream.opacity(0.85))
+        }
+        .multilineTextAlignment(.leading)
+    }
+
+    private var rowDivider: some View {
+        Rectangle().fill(.white.opacity(0.10)).frame(height: 1).padding(.horizontal, 13)
+    }
+
+    private func rankedRow(_ rank: Int, title: String, subtitle: String? = nil, trackId: Int?,
+                           count: Int, isArtist: Bool = false, photo: URL? = nil) -> some View {
+        HStack(spacing: 10) {
+            Text(rank.formatted())
+                .font(.display(22)).monospacedDigit().foregroundStyle(page.accent)
+                .frame(minWidth: 21)
+            ArtworkView(trackId: trackId, size: 96, fallback: title, cornerRadius: isArtist ? 24 : 9, photo: photo)
+                .frame(width: 44, height: 44)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(title).font(.headline).lineLimit(2)
+                if let subtitle {
+                    Text(subtitle).font(.caption).lineLimit(1).foregroundStyle(Theme.cream.opacity(0.76))
+                }
+            }
+            .multilineTextAlignment(.leading)
+            .layoutPriority(1)
+            Spacer(minLength: 0)
+            Text("×" + count.formatted())
+                .font(.caption.weight(.semibold)).monospacedDigit()
+                .foregroundStyle(Theme.cream.opacity(0.86))
+                .accessibilityLabel("Прослушиваний \(count.formatted())")
+        }
+        .padding(.horizontal, 12)
         .padding(.vertical, 8)
+        .accessibilityElement(children: .combine)
+    }
+
+    private func summary(_ recap: RecapPayload, height: CGFloat) -> some View {
+        VStack(spacing: 14) {
+            Text("Так звучал\nтвой \(String(recap.year))")
+                .font(.display(45))
+                .minimumScaleFactor(0.6)
+                .accessibilityAddTraits(.isHeader)
+            if let track = recap.stats.tracks.first {
+                coverFan(recap.stats.tracks, side: min(103, height * 0.19))
+                VStack(spacing: 6) {
+                    Text("\(Int(recap.stats.listenedSeconds / 60).formatted()) минут вместе")
+                        .font(.title3.bold()).foregroundStyle(page.accent)
+                    Text("Трек года — \(track.title)").font(.headline).lineLimit(2)
+                    if let artist = recap.stats.artists.first {
+                        Text("Артист года — \(artist.artist)").font(.subheadline).lineLimit(2)
+                    }
+                }
+                .padding(15)
+                .frame(maxWidth: .infinity)
+                .modifier(RecapGlass(radius: 22))
+                Button("Слушать плейлист года") {
+                    restoreMusic = false
+                    audio?.stop()
+                    player.play(["track_ids": recap.stats.tracks.map(\.trackId), "name": "Твой \(recap.year)"])
+                    dismiss()
+                }
+                .buttonStyle(PrimaryButtonStyle())
+                SwiftUI.ShareLink(item: "Мой \(recap.year) в musik · \(Int(recap.stats.listenedSeconds / 60)) мин музыки · \(track.title) — \(track.artist)") {
+                    Label("Поделиться итогами", systemImage: "square.and.arrow.up")
+                        .font(.subheadline.weight(.semibold))
+                        .frame(minHeight: 44)
+                }
+            } else {
+                Text("В истории пока нет треков за этот год.").foregroundStyle(Theme.cream.opacity(0.79))
+            }
+            Button("Смотреть снова") { select(0) }
+                .font(.subheadline.weight(.semibold))
+                .frame(minHeight: 44)
+        }
+    }
+
+    @ViewBuilder
+    private func coverFan(_ tracks: [ListeningTrack], side: CGFloat) -> some View {
+        if !tracks.isEmpty {
+            let covers = Array(tracks.prefix(3))
+            ZStack {
+                ForEach(covers.indices.reversed(), id: \.self) { i in
+                    let track = covers[i]
+                    let direction: CGFloat = i == 1 ? -1 : 1
+                    ArtworkView(trackId: track.trackId, fallback: track.title, cornerRadius: 15)
+                        .frame(width: side)
+                        .overlay(RoundedRectangle(cornerRadius: 15).strokeBorder(.white.opacity(0.24)))
+                        .scaleEffect(i == 0 ? 1 : 0.85)
+                        .rotationEffect(.degrees(i == 0 ? 0 : Double(direction) * 12))
+                        .offset(x: i == 0 ? 0 : direction * side * 0.64, y: i == 0 ? 0 : -side * 0.08)
+                        .shadow(color: .black.opacity(0.44), radius: 10, y: 6)
+                }
+            }
+            .padding(.horizontal, side * 0.66)
+            .padding(.top, side * 0.13)
+            .accessibilityHidden(true)
+        }
     }
 
     private func load() async {
@@ -351,6 +510,7 @@ struct YearRecapView: View {
     private func select(_ newIndex: Int) {
         guard pages.indices.contains(newIndex), index != newIndex else { return }
         direction = newIndex > index ? 1 : -1
+        mistColors = mistColors.moving(to: pages[newIndex].palette)
         withAnimation(.easeInOut(duration: reduceMotion ? 0.18 : 0.42)) {
             index = newIndex
             progress = page == .finish ? 1 : 0
@@ -383,6 +543,7 @@ struct YearRecapView: View {
             try Task.checkCancellation()
             clips[id] = data
             audio = try AVAudioPlayer(data: data)
+            audio?.isMeteringEnabled = !reduceMotion && !muted
             audio?.prepareToPlay()
             if let audio { audio.currentTime = progress * audio.duration }
             updateAudio()
@@ -403,26 +564,39 @@ struct YearRecapView: View {
     }
 }
 
-private struct RecapSilk: View {
-    let tint: Color
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+private struct RecapGlass: ViewModifier {
+    let radius: CGFloat
 
-    var body: some View {
-        TimelineView(.animation(minimumInterval: 1 / 30, paused: reduceMotion)) { time in
-            Canvas { context, size in
-                let phase = reduceMotion ? 0 : time.date.timeIntervalSinceReferenceDate * 0.45
-                let w = size.width, h = size.height
-                for i in 0..<32 {
-                    let u = CGFloat(i) / 31
-                    let wave = CGFloat(sin(phase + Double(u) * 2))
-                    var path = Path()
-                    path.move(to: CGPoint(x: -0.15*w, y: h*(0.17 + 0.21*u)))
-                    path.addCurve(to: CGPoint(x: 1.15*w, y: h*(0.56 + 0.28*u)),
-                                  control1: CGPoint(x: w*(0.95 + wave*0.22), y: -h*(0.18 + 0.35*u)),
-                                  control2: CGPoint(x: w*(0.22 + wave*0.24), y: h*(1.08 - 0.27*u)))
-                    context.stroke(path, with: .linearGradient(Gradient(colors: [tint.opacity(0.18), Color.orange.opacity(0.55), Color.pink.opacity(0.32), tint]), startPoint: .zero, endPoint: CGPoint(x: w,y: h)), lineWidth: i % 8 == 0 ? 2.2 : 0.85)
-                }
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
+        content
+            .background(Color.black.opacity(0.28), in: shape)
+            .overlay(shape.strokeBorder(.white.opacity(0.14)).allowsHitTesting(false))
+    }
+}
+
+/// The recap player exposes channel power in dBFS. Keep the visual envelope
+/// separate from the slide state so meter updates never redraw the controls.
+private final class RecapClipMeter {
+    private var levels = PlaybackAudioLevels()
+    private var sampledAt = ProcessInfo.processInfo.systemUptime
+
+    func read(from clip: AVAudioPlayer?) -> MusicMist.Light {
+        let now = ProcessInfo.processInfo.systemUptime
+        let elapsed = Float(max(0, now - sampledAt))
+        sampledAt = now
+        var target = PlaybackAudioLevels()
+        if let clip, clip.isPlaying, clip.isMeteringEnabled {
+            clip.updateMeters()
+            var power: Float = -160
+            for channel in 0..<min(clip.numberOfChannels, 2) {
+                power = max(power, clip.averagePower(forChannel: channel))
             }
-        }.allowsHitTesting(false).accessibilityHidden(true)
+            target.level = min(max((power + 38) / 32, 0), 1)
+        }
+        let aged = levels.easing(toward: PlaybackAudioLevels(), elapsed: elapsed - 0.08)
+        levels = aged.easing(toward: target, elapsed: min(elapsed, 0.05))
+        let glow = CGFloat(levels.level)
+        return MusicMist.Light(glow: glow, accent: glow * 0.78)
     }
 }

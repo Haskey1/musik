@@ -1,9 +1,14 @@
 import SwiftUI
 import UIKit
 
-struct RadioPalette: Equatable {
+struct MistPalette: Equatable {
     private(set) var primary = 0.067
     private(set) var secondary = 0.41
+
+    init(primary: Double, secondary: Double) {
+        self.primary = primary
+        self.secondary = secondary
+    }
 
     init(tint: UIColor? = nil) {
         var hue: CGFloat = 0
@@ -26,41 +31,72 @@ struct RadioPalette: Equatable {
     }
 }
 
-struct RadioPaletteTransition {
-    var previous = RadioPalette()
-    var target = RadioPalette()
+struct MistPaletteTransition {
+    var previous = MistPalette()
+    var target = MistPalette()
     var startedAt = Date.distantPast
 
-    func palette(at date: Date) -> RadioPalette {
+    func palette(at date: Date) -> MistPalette {
         let fraction = min(max(date.timeIntervalSince(startedAt) / 0.85, 0), 1)
         return target.blended(from: previous, amount: fraction * fraction * (3 - 2 * fraction))
     }
+
+    func moving(to next: MistPalette, at date: Date = Date()) -> Self {
+        guard next != target else { return self }
+        return Self(previous: palette(at: date), target: next, startedAt: date)
+    }
 }
 
-struct RadioMist: View {
+struct MusicMist: View {
+    enum Style {
+        case radio, banner, recap
+
+        var origin: UnitPoint {
+            switch self {
+            case .radio: return UnitPoint(x: 0.65, y: 0.31)
+            case .banner: return UnitPoint(x: 0.80, y: 0.20)
+            case .recap: return UnitPoint(x: 0.61, y: 0.38)
+            }
+        }
+
+        func span(for size: CGSize) -> CGFloat {
+            switch self {
+            case .radio: return min(size.width, size.height)
+            case .banner: return min(size.width * 0.73, size.height * 2.7)
+            case .recap: return min(size.width * 1.12, size.height * 0.86)
+            }
+        }
+    }
+
+    struct Light {
+        var glow: CGFloat = 0
+        var accent: CGFloat = 0
+    }
+
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
     @State private var isVisible = false
-    @State private var textures: RadioMistTextures?
+    @State private var textures: MusicMistTextures?
 
-    let isPlaying: Bool
+    let colors: MistPaletteTransition
     let animate: Bool
-    let meter: PlaybackAudioMeter
-    let colors: RadioPaletteTransition
+    var style: Style = .radio
+    var audioActive = false
+    var readLight: ((Bool) -> Light)? = nil
 
     var body: some View {
         let paused = reduceMotion || !animate || !isVisible || scenePhase != .active
-        TimelineView(.animation(minimumInterval: 1.0 / (isPlaying ? 30 : 20), paused: paused)) { timeline in
+        TimelineView(.animation(minimumInterval: 1.0 / (audioActive ? 30 : 20), paused: paused)) { timeline in
             let elapsed = timeline.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 18)
             let phase = reduceMotion ? 0 : CGFloat(elapsed / 18 * 2 * .pi)
             let palette = paused ? colors.target : colors.palette(at: timeline.date)
-            let levels = reduceMotion ? PlaybackAudioLevels() : meter.read(requestSamples: isPlaying && !paused)
+            let lighting = reduceMotion ? Light() : (readLight?(audioActive && !paused) ?? Light())
             Canvas(opaque: true) { context, size in
-                draw(in: context, size: size, phase: phase, palette: palette, levels: levels)
+                draw(in: context, size: size, phase: phase, palette: palette, lighting: lighting)
             }
         }
         .task {
-            textures = await Task.detached(priority: .utility) { RadioMistTextures.shared }.value
+            textures = await Task.detached(priority: .utility) { MusicMistTextures.shared }.value
         }
         .allowsHitTesting(false)
         .accessibilityHidden(true)
@@ -69,10 +105,11 @@ struct RadioMist: View {
     }
 
     private func draw(in context: GraphicsContext, size: CGSize, phase: CGFloat,
-                      palette: RadioPalette, levels: PlaybackAudioLevels) {
-        let span = min(size.width, size.height)
-        let level = CGFloat(levels.level)
-        let bass = CGFloat(levels.bass)
+                      palette: MistPalette, lighting: Light) {
+        let span = style.span(for: size)
+        let origin = style.origin
+        let level = lighting.glow
+        let accent = lighting.accent
         let bounds = Path(CGRect(origin: .zero, size: size))
         let warm = Color(hue: palette.primary, saturation: 0.76, brightness: 0.99)
         let cool = Color(hue: palette.secondary, saturation: 0.66, brightness: 0.95)
@@ -85,32 +122,31 @@ struct RadioMist: View {
             startPoint: .zero, endPoint: CGPoint(x: size.width * 0.85, y: size.height)
         ))
 
-        let core = CGPoint(x: size.width * 0.65 + span * 0.14 * sin(phase),
-                           y: size.height * 0.31 + span * 0.07 * cos(2 * phase))
+        let core = CGPoint(x: size.width * origin.x + span * 0.14 * sin(phase),
+                           y: size.height * origin.y + span * 0.07 * cos(2 * phase))
         context.fill(bounds, with: .radialGradient(
             Gradient(stops: [
-                .init(color: light.opacity(0.42 + 0.32 * Double(bass)), location: 0),
-                .init(color: warm.opacity(0.27 + 0.15 * Double(bass)), location: 0.39),
+                .init(color: light.opacity(0.42 + 0.32 * Double(accent)), location: 0),
+                .init(color: warm.opacity(0.27 + 0.15 * Double(accent)), location: 0.39),
                 .init(color: cool.opacity(0.12), location: 0.72),
                 .init(color: .clear, location: 1),
             ]),
-            center: core, startRadius: 0, endRadius: span * (0.48 + 0.21 * bass)
+            center: core, startRadius: 0, endRadius: span * (0.48 + 0.21 * accent)
         ))
 
-        // Three clouds drift at different depths. Bass expands the warm core, while
-        // the full signal lights up the cooler cloud at the edge of the portrait.
+        // The accent opens the warm core while the full signal lights the outer cloud.
         if let textures {
             drawCloud(textures.outer, in: context, tint: cool,
-                      at: CGPoint(x: size.width * 0.77 + span * 0.16 * cos(phase + 1.2),
-                                  y: size.height * 0.44 + span * 0.15 * sin(phase + 0.7)),
+                      at: CGPoint(x: size.width * (origin.x + 0.12) + span * 0.16 * cos(phase + 1.2),
+                                  y: size.height * (origin.y + 0.13) + span * 0.15 * sin(phase + 0.7)),
                       width: span * (1.85 + 0.24 * level), height: span * 1.54,
                       angle: -24 + 19 * sin(phase), opacity: 0.50 + 0.32 * Double(level))
             drawCloud(textures.core, in: context, tint: light, at: core,
-                      width: span * (1.31 + 0.47 * bass), height: span * (1.27 + 0.31 * bass),
-                      angle: 18 * cos(phase), opacity: 0.56 + 0.30 * Double(bass))
+                      width: span * (1.31 + 0.47 * accent), height: span * (1.27 + 0.31 * accent),
+                      angle: 18 * cos(phase), opacity: 0.56 + 0.30 * Double(accent))
             drawCloud(textures.outer, in: context, tint: warm,
-                      at: CGPoint(x: size.width * 0.60 - span * 0.14 * cos(phase),
-                                  y: size.height * 0.65 + span * 0.07 * sin(2 * phase)),
+                      at: CGPoint(x: size.width * (origin.x - 0.05) - span * 0.14 * cos(phase),
+                                  y: size.height * (origin.y + 0.34) + span * 0.07 * sin(2 * phase)),
                       width: span * 1.73, height: span * (0.92 + 0.15 * level),
                       angle: 145 + 16 * cos(phase + 0.7), opacity: 0.29 + 0.13 * Double(level))
         }
@@ -132,8 +168,8 @@ struct RadioMist: View {
 
 /// Bake soft, irregular opacity once. Each animation frame only moves and tints
 /// these small textures, without evaluating noise or applying a screen-sized blur.
-private struct RadioMistTextures: Sendable {
-    static let shared = RadioMistTextures(core: makeCloud(seed: 19), outer: makeCloud(seed: 57))
+private struct MusicMistTextures: Sendable {
+    static let shared = MusicMistTextures(core: makeCloud(seed: 19), outer: makeCloud(seed: 57))
 
     let core: CGImage?
     let outer: CGImage?

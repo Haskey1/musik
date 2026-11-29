@@ -22,14 +22,30 @@ final class PlayerAndRadioTests: XCTestCase {
 
     func testRadioPaletteTransitionTakesShortestPathAcrossRed() {
         let start = Date(timeIntervalSinceReferenceDate: 10)
-        let previous = RadioPalette(tint: UIColor(hue: 0.95, saturation: 0.8, brightness: 0.7, alpha: 1))
-        let target = RadioPalette(tint: UIColor(hue: 0.05, saturation: 0.8, brightness: 0.7, alpha: 1))
-        let transition = RadioPaletteTransition(previous: previous, target: target, startedAt: start)
+        let previous = MistPalette(tint: UIColor(hue: 0.95, saturation: 0.8, brightness: 0.7, alpha: 1))
+        let target = MistPalette(tint: UIColor(hue: 0.05, saturation: 0.8, brightness: 0.7, alpha: 1))
+        let transition = MistPaletteTransition(previous: previous, target: target, startedAt: start)
 
         XCTAssertEqual(transition.palette(at: start).primary, previous.primary, accuracy: 0.0001)
         let middleHue = transition.palette(at: start.addingTimeInterval(0.425)).primary
         XCTAssertLessThan(min(middleHue, 1 - middleHue), 0.0001)
         XCTAssertEqual(transition.palette(at: start.addingTimeInterval(1)).primary, target.primary, accuracy: 0.0001)
+    }
+
+    func testMistRetargetsFromVisiblePaletteWhenSkippingSlides() {
+        let start = Date(timeIntervalSinceReferenceDate: 10)
+        let first = MistPalette(primary: 0.08, secondary: 0.96)
+        let next = MistPalette(primary: 0.49, secondary: 0.60)
+        let last = MistPalette(primary: 0.72, secondary: 0.88)
+        let transition = MistPaletteTransition(previous: first, target: next, startedAt: start)
+
+        let mid = start.addingTimeInterval(0.4)
+        let visible = transition.palette(at: mid)
+        let interrupted = transition.moving(to: last, at: mid)
+
+        XCTAssertEqual(interrupted.palette(at: mid).primary, visible.primary, accuracy: 0.0001)
+        XCTAssertEqual(interrupted.palette(at: mid).secondary, visible.secondary, accuracy: 0.0001)
+        XCTAssertEqual(interrupted.palette(at: mid.addingTimeInterval(1)).primary, last.primary, accuracy: 0.0001)
     }
 
     func testRadioLightAccentsBuildAndDecayOverSeveralFrames() {
