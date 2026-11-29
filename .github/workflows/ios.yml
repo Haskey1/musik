@@ -37,13 +37,28 @@ jobs:
         timeout-minutes: 12
         run: |
           mkdir -p build
+          xcodebuild -project Musik.xcodeproj -scheme Musik -showdestinations > build/xcodebuild-tests.log 2>&1
+          simulator=$(awk '
+            /Ineligible destinations/ { exit }
+            /platform:iOS Simulator/ && match($0, /id:[[:space:]]*[[:xdigit:]]+(-[[:xdigit:]]+)+/) {
+              id = substr($0, RSTART, RLENGTH)
+              sub(/^id:[[:space:]]*/, "", id)
+              if ($0 ~ /name:[[:space:]]*iPhone/) { print id; picked = 1; exit }
+              if (fallback == "") fallback = id
+            }
+            END { if (!picked && fallback != "") print fallback }
+          ' build/xcodebuild-tests.log)
+          if [ -z "$simulator" ]; then
+            cat build/xcodebuild-tests.log
+            exit 1
+          fi
           status=0
           xcodebuild test \
             -project Musik.xcodeproj -scheme Musik \
-            -destination 'platform=iOS Simulator,name=iPhone 17,OS=latest' \
+            -destination "platform=iOS Simulator,id=$simulator" \
             -parallel-testing-enabled NO -derivedDataPath build/test-dd \
             CODE_SIGNING_ALLOWED=NO \
-            > build/xcodebuild-tests.log 2>&1 || status=$?
+            >> build/xcodebuild-tests.log 2>&1 || status=$?
           grep -E '(error:|Test Case|TEST SUCCEEDED|TEST FAILED)' build/xcodebuild-tests.log || true
           exit "$status"
       - name: Build (unsigned)
