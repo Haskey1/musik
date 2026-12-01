@@ -7,10 +7,77 @@ struct RecapAvailability: Decodable {
     let year: Int
 }
 
-private struct RecapPayload: Decodable {
+struct RecapPayload: Decodable {
     let year: Int
     let stats: ListeningPeriod
     let artistTrack: ListeningTrack?
+
+    var rankedTracks: [(offset: Int, element: ListeningTrack)] {
+        stats.tracks.enumerated().filter { $0.element.hasRecapMetadata }
+    }
+
+    var rankedArtists: [(offset: Int, element: ArtistCount)] {
+        stats.artists.enumerated().filter {
+            $0.element.count > 0 && !$0.element.artist.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
+    }
+
+    var chart: [ListeningTrack] { rankedTracks.map { $0.element } }
+
+    var trackOfYear: ListeningTrack? {
+        stats.tracks.first.flatMap { $0.hasRecapMetadata ? $0 : nil }
+    }
+
+    var artistOfYear: ArtistCount? {
+        guard let first = rankedArtists.first, first.offset == 0,
+              let artistTrack, artistTrack.trackId > 0, artistTrack.count > 0,
+              artistTrack.artist == first.element.artist else { return nil }
+        return first.element
+    }
+
+    var repeatTrack: ListeningTrack? {
+        chart.first { track in
+            // The artist's total covers all of their tracks, even those outside the chart.
+            track.count > 1 && stats.artists.contains { $0.artist == track.artist && $0.count == track.count }
+        }
+    }
+
+    var pages: [RecapPage] {
+        RecapPage.allCases.filter { page in
+            switch page {
+            case .intro, .finish: return true
+            case .time: return stats.listenedSeconds >= 1
+            case .track: return trackOfYear != nil
+            case .tracks: return rankedTracks.count > 1
+            case .artist: return artistOfYear != nil
+            case .artists: return rankedArtists.count > 1
+            case .repeatTrack: return repeatTrack != nil
+            }
+        }
+    }
+
+    func soundtrack(for page: RecapPage) -> ListeningTrack? {
+        switch page {
+        case .intro, .finish: return nil
+        case .time: return chart.last
+        case .track: return trackOfYear
+        case .tracks: return chart.dropFirst().first
+        case .artist: return artistTrack
+        case .artists:
+            if artistOfYear != nil { return artistTrack }
+            let artist = rankedArtists.first?.element.artist
+            return chart.first { $0.artist == artist }
+        case .repeatTrack: return repeatTrack
+        }
+    }
+}
+
+private extension ListeningTrack {
+    var hasRecapMetadata: Bool {
+        trackId > 0 && count > 0 &&
+            !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
+            !artist.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
 }
 
 private struct RecapClip: Decodable { let audio: Data }
@@ -67,8 +134,8 @@ struct YearRecapBanner: View {
     }
 }
 
-private enum RecapPage: Int, CaseIterable {
-    case intro, time, track, tracks, artist, artists, finish
+enum RecapPage: CaseIterable, Hashable {
+    case intro, time, track, tracks, artist, artists, repeatTrack, finish
 
     var palette: MistPalette {
         switch self {
@@ -78,6 +145,7 @@ private enum RecapPage: Int, CaseIterable {
         case .tracks: return MistPalette(primary: 0.72, secondary: 0.88)
         case .artist: return MistPalette(primary: 0.49, secondary: 0.60)
         case .artists: return MistPalette(primary: 0.82, secondary: 0.55)
+        case .repeatTrack: return MistPalette(primary: 0.97, secondary: 0.08)
         case .finish: return MistPalette(primary: 0.06, secondary: 0.88)
         }
     }
@@ -91,6 +159,7 @@ struct YearRecapView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scene
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @ObservedObject private var photos = ArtistPhotos.shared
     @State private var recap: RecapPayload?
     @State private var error = false
     @State private var index = 0
@@ -103,35 +172,19 @@ struct YearRecapView: View {
     @State private var holding = false
     @State private var restoreMusic = false
     @State private var audio: AVAudioPlayer?
+    @State private var outgoingAudio: AVAudioPlayer?
+    @State private var fadingTail = false
     @State private var clipLight = RecapClipLighting()
     @State private var mistColors = MistPaletteTransition(target: RecapPage.intro.palette)
     @State private var clips: [Int: CachedRecapClip] = [:]
 
-    private var pages: [RecapPage] {
-        guard let recap else { return [] }
-        guard !recap.stats.tracks.isEmpty else { return [.intro, .time, .finish] }
-        return RecapPage.allCases.filter { page in
-            switch page {
-            case .artist: return recap.artistTrack != nil
-            case .artists: return recap.stats.artists.count > 1
-            case .tracks: return recap.stats.tracks.count > 1
-            default: return true
-            }
-        }
-    }
+    private var pages: [RecapPage] { recap?.pages ?? [] }
     private var page: RecapPage { pages.indices.contains(index) ? pages[index] : .intro }
-    private var backingTrack: ListeningTrack? {
-        switch page {
-        case .artist, .artists: return recap?.artistTrack ?? recap?.stats.tracks.first
-        case .tracks: return recap?.stats.tracks.dropFirst().first
-        case .time: return recap?.stats.tracks.last
-        default: return recap?.stats.tracks.first
-        }
-    }
+    private var backingTrack: ListeningTrack? { recap?.soundtrack(for: page) }
 
     var body: some View {
         ZStack {
-            MusicMist(colors: mistColors, animate: !holding && !paused, style: .recap,
+            MusicMist(colors: mistColors, animate: true, style: .recap,
                       audioActive: page != .intro && page != .finish && !muted) { active in
                 clipLight.read(from: active ? audio : nil)
             }
@@ -168,10 +221,18 @@ struct YearRecapView: View {
                             .scrollIndicators(.hidden)
                             .id(page)
                             .transition(reduceMotion ? .opacity : .asymmetric(
-                                insertion: .offset(x: 54 * direction, y: 10).combined(with: .opacity),
-                                removal: .offset(x: -42 * direction, y: -6).combined(with: .opacity)))
+                                insertion: .opacity,
+                                removal: .offset(x: -17 * direction).combined(with: .opacity)))
                         }
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .overlayPreferenceValue(RecapCoverAnchor.self) { anchors in
+                            if let track = recap.trackOfYear, let anchor = anchors[page] {
+                                sharedCover(track, anchor: anchor)
+                                    .id(reduceMotion ? page : .track)
+                                    .transition(.opacity)
+                            }
+                        }
+                        .clipped()
                         .offset(x: reduceMotion ? 0 : drag * 0.48)
                         .contentShape(Rectangle())
                         .simultaneousGesture(DragGesture(minimumDistance: 18)
@@ -221,6 +282,11 @@ struct YearRecapView: View {
                 do { try await Task.sleep(nanoseconds: 100_000_000) } catch { return }
                 guard page != .intro && page != .finish, !paused, !holding, scene == .active else { continue }
                 if let audio, audio.duration > 0 {
+                    let remaining = audio.duration - audio.currentTime
+                    if audio.isPlaying, remaining <= 1, !fadingTail {
+                        fadingTail = true
+                        audio.setVolume(0, fadeDuration: max(0, remaining))
+                    }
                     progress = audio.isPlaying ? audio.currentTime / audio.duration : 1
                 } else if !loadingClip || muted {
                     progress += 0.1 / 16
@@ -228,9 +294,13 @@ struct YearRecapView: View {
                 if progress >= 1 { move(1); return }
             }
         }
-        .onChange(of: scene) { _ in updateAudio() }
+        .onChange(of: scene) { phase in
+            if phase != .active { outgoingAudio?.stop() }
+            updateAudio()
+        }
         .onDisappear {
             audio?.stop()
+            outgoingAudio?.stop()
             if restoreMusic { player.resume() }
         }
     }
@@ -259,10 +329,14 @@ struct YearRecapView: View {
                 Spacer()
                 Button {
                     muted.toggle()
+                    if muted { outgoingAudio?.setVolume(0, fadeDuration: 0.1) }
                     updateAudio()
                 } label: { Image(systemName: muted ? "speaker.slash.fill" : "speaker.wave.2.fill").frame(width: 44, height: 44) }
                     .accessibilityLabel(muted ? "Включить звук" : "Выключить звук")
-                Button { dismiss() } label: { Image(systemName: "xmark").frame(width: 44, height: 44) }
+                Button {
+                    fadeOutAudio()
+                    dismiss()
+                } label: { Image(systemName: "xmark").frame(width: 44, height: 44) }
                     .accessibilityLabel("Закрыть итоги")
             }
             .buttonStyle(.plain)
@@ -274,7 +348,8 @@ struct YearRecapView: View {
             Button { move(-1) } label: { Image(systemName: "chevron.left").frame(width: 44, height: 44) }
                 .accessibilityLabel("Предыдущий слайд")
             if let track = backingTrack {
-                Text(track.title).font(.subheadline.weight(.semibold)).lineLimit(1)
+                Text(track.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? track.artist : track.title)
+                    .font(.subheadline.weight(.semibold)).lineLimit(1)
             }
             Spacer()
             Button { paused.toggle(); updateAudio() } label: {
@@ -288,6 +363,25 @@ struct YearRecapView: View {
         .modifier(RecapGlass(radius: 22))
     }
 
+    private func sharedCover(_ track: ListeningTrack, anchor: Anchor<CGRect>) -> some View {
+        GeometryReader { geometry in
+            let rect = geometry[anchor]
+            let radius: CGFloat = page == .track ? 24 : 9
+            ArtworkView(trackId: track.trackId, size: 640, fallback: track.title, cornerRadius: 0)
+                .frame(width: rect.width, height: rect.height)
+                .clipShape(RoundedRectangle(cornerRadius: radius))
+                .overlay {
+                    RoundedRectangle(cornerRadius: radius)
+                        .strokeBorder(.white.opacity(page == .track ? 0.25 : 0))
+                }
+                .position(x: rect.midX, y: rect.midY)
+                .animation(reduceMotion ? nil : .timingCurve(0.52, 0.04, 0.18, 1, duration: 0.51),
+                           value: page)
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+
     @ViewBuilder
     private func content(_ recap: RecapPayload, size: CGSize) -> some View {
         let height = size.height
@@ -296,7 +390,7 @@ struct YearRecapView: View {
             Spacer(minLength: 8)
             switch page {
             case .intro:
-                coverFan(recap.stats.tracks, side: min(106, height * 0.24))
+                coverFan(recap.chart, side: min(106, height * 0.24))
                 VStack(spacing: 0) {
                     Text("Твой").font(.title2.weight(.semibold)).foregroundStyle(page.accent)
                     Text(String(recap.year))
@@ -305,26 +399,33 @@ struct YearRecapView: View {
                         .lineLimit(1)
                         .accessibilityAddTraits(.isHeader)
                 }
+                .recapReveal(delay: 0.08)
                 Text("У каждого года есть своё звучание")
                     .font(.title3)
                     .foregroundStyle(Theme.cream.opacity(0.86))
+                    .recapReveal(delay: 0.12)
                 Button { move(1) } label: {
                     Label("Начать", systemImage: "arrow.right").frame(minWidth: 116)
                 }
                 .buttonStyle(PrimaryButtonStyle())
+                .recapReveal(delay: 0.23)
             case .time:
                 let minutes = Int(recap.stats.listenedSeconds / 60)
+                let value = minutes > 0 ? minutes : Int(recap.stats.listenedSeconds)
                 Text("Музыка была рядом").font(.display(34)).accessibilityAddTraits(.isHeader)
+                    .recapReveal()
                 VStack(spacing: 3) {
-                    Text(minutes.formatted())
+                    RecapCount(value: value)
                         .font(.display(80))
                         .monospacedDigit()
                         .minimumScaleFactor(0.45)
                         .lineLimit(1)
                         .foregroundStyle(page.accent)
-                    Text("минут с музыкой").font(.title2.weight(.semibold))
+                    Text(minutes > 0 ? "минут с музыкой" : "секунд с музыкой")
+                        .font(.title2.weight(.semibold))
                 }
                 .accessibilityElement(children: .combine)
+                .recapReveal(delay: 0.07)
                 VStack(spacing: 7) {
                     Text("Прослушиваний за год · \(recap.stats.plays.formatted())").font(.headline)
                     if minutes >= 60 {
@@ -336,42 +437,76 @@ struct YearRecapView: View {
                 .padding(16)
                 .frame(maxWidth: .infinity)
                 .modifier(RecapGlass(radius: 22))
+                .recapReveal(delay: 0.21)
             case .track:
-                if let track = recap.stats.tracks.first {
-                    featureCard(heading: "Твой трек года", title: track.title, artist: track.artist,
-                                count: track.count, trackId: track.trackId, side: featureSide)
+                if let track = recap.trackOfYear {
+                    featureCard(heading: "Твой трек года", title: track.title, subtitle: track.artist,
+                                count: track.count) {
+                        Color.clear
+                            .frame(width: featureSide, height: featureSide)
+                            .anchorPreference(key: RecapCoverAnchor.self, value: .bounds) { [.track: $0] }
+                            .modifier(RecapFeatureFrame(accent: page.accent))
+                    }
                 }
             case .artist:
-                if let artist = recap.stats.artists.first, let track = recap.artistTrack {
-                    featureCard(heading: "Твой артист года", title: artist.artist, count: artist.count,
-                                trackId: track.trackId, side: featureSide,
-                                photo: ArtistPhotos.shared.url(for: artist.artist, width: 640, api: app.api))
+                if let artist = recap.artistOfYear, let track = recap.artistTrack {
+                    featureCard(heading: "Твой артист года", title: artist.artist, count: artist.count) {
+                        ArtworkView(trackId: track.trackId, size: 640, fallback: artist.artist, cornerRadius: 24,
+                                    photo: photos.url(for: artist.artist, width: 640, api: app.api))
+                            .frame(width: featureSide)
+                            .overlay(RoundedRectangle(cornerRadius: 24).strokeBorder(.white.opacity(0.25)))
+                            .modifier(RecapFeatureFrame(accent: page.accent))
+                            .recapReveal(scale: 0.88, rotation: -5)
+                    }
                 }
             case .tracks:
+                let ranked = recap.rankedTracks
                 VStack(alignment: .leading, spacing: 13) {
                     listHeading("Твой хит-парад", subtitle: "Песни, к которым ты возвращался чаще всего.")
+                        .recapReveal()
                     VStack(spacing: 0) {
-                        ForEach(Array(recap.stats.tracks.prefix(5).enumerated()), id: \.offset) { rank, item in
-                            if rank > 0 { rowDivider }
+                        ForEach(ranked, id: \.offset) { rank, item in
+                            if rank != ranked.first?.offset { rowDivider }
                             rankedRow(rank + 1, title: item.title, subtitle: item.artist,
-                                      trackId: item.trackId, count: item.count)
+                                      trackId: item.trackId, count: item.count,
+                                      sharedCover: item.trackId == recap.trackOfYear?.trackId)
+                                .recapReveal(delay: 0.08 + Double(rank) * 0.085, rise: rank == 0 ? 0 : 17)
                         }
                     }
                     .modifier(RecapGlass(radius: 22))
                 }
             case .artists:
+                let ranked = recap.rankedArtists.prefix(3)
                 VStack(alignment: .leading, spacing: 13) {
                     listHeading("Твои люди", subtitle: "Эти голоса звучали у тебя чаще других.")
+                        .recapReveal()
                     VStack(spacing: 0) {
-                        ForEach(Array(recap.stats.artists.prefix(3).enumerated()), id: \.offset) { rank, item in
-                            if rank > 0 { rowDivider }
+                        ForEach(ranked, id: \.offset) { rank, item in
+                            if rank != ranked.first?.offset { rowDivider }
+                            let cover = recap.stats.tracks.first { $0.artist == item.artist }
+                                ?? (recap.artistTrack?.artist == item.artist ? recap.artistTrack : nil)
                             rankedRow(rank + 1, title: item.artist,
-                                      trackId: recap.stats.tracks.first { $0.artist == item.artist }?.trackId,
+                                      trackId: cover?.trackId,
                                       count: item.count, isArtist: true,
-                                      photo: ArtistPhotos.shared.url(for: item.artist, width: 320, api: app.api))
+                                      photo: photos.url(for: item.artist, width: 320, api: app.api))
+                                .recapReveal(delay: 0.08 + Double(rank) * 0.12, scale: 0.94)
                         }
                     }
                     .modifier(RecapGlass(radius: 22))
+                }
+            case .repeatTrack:
+                if let track = recap.repeatTrack {
+                    featureCard(heading: "Один трек на повторе", title: track.title,
+                                subtitle: track.artist, count: track.count) {
+                        ArtworkView(trackId: track.trackId, size: 640, fallback: track.title, cornerRadius: 24)
+                            .frame(width: featureSide)
+                            .overlay(RoundedRectangle(cornerRadius: 24).strokeBorder(.white.opacity(0.25)))
+                            .modifier(RecapFeatureFrame(accent: page.accent))
+                            .recapReveal(scale: 0.85, rotation: -8)
+                    }
+                    Text("За год у этого артиста ты включал только этот трек.")
+                        .font(.subheadline)
+                        .recapReveal(delay: 0.24)
                 }
             case .finish:
                 summary(recap, height: height)
@@ -386,28 +521,24 @@ struct YearRecapView: View {
         })
     }
 
-    private func featureCard(heading: String, title: String, artist: String? = nil, count: Int,
-                             trackId: Int, side: CGFloat, photo: URL? = nil) -> some View {
+    private func featureCard<Cover: View>(heading: String, title: String, subtitle: String? = nil,
+                                         count: Int, @ViewBuilder cover: () -> Cover) -> some View {
         VStack(spacing: 16) {
             Text(heading).font(.title3.weight(.semibold)).foregroundStyle(page.accent)
                 .accessibilityAddTraits(.isHeader)
-            ArtworkView(trackId: trackId, size: 640, fallback: title, cornerRadius: 24, photo: photo)
-                .frame(width: side)
-                .overlay(RoundedRectangle(cornerRadius: 24).strokeBorder(.white.opacity(0.25)))
-                .padding(6)
-                .background(page.accent.opacity(0.15), in: RoundedRectangle(cornerRadius: 30))
-                .overlay(RoundedRectangle(cornerRadius: 30).strokeBorder(.white.opacity(0.14)))
-                .shadow(color: .black.opacity(0.34), radius: 18, y: 8)
-                .accessibilityHidden(true)
+                .recapReveal()
+            cover().accessibilityHidden(true)
             VStack(spacing: 4) {
                 Text(title).font(.display(39)).minimumScaleFactor(0.58).lineLimit(2)
-                if let artist { Text(artist).font(.headline).foregroundStyle(Theme.cream.opacity(0.80)) }
+                if let subtitle { Text(subtitle).font(.headline).foregroundStyle(Theme.cream.opacity(0.80)) }
             }
+            .recapReveal(delay: 0.15)
             Text("Прослушиваний · \(count.formatted())")
                 .font(.subheadline.weight(.semibold))
                 .padding(.horizontal, 15)
                 .padding(.vertical, 9)
                 .modifier(RecapGlass(radius: 22))
+                .recapReveal(delay: 0.22)
         }
     }
 
@@ -424,14 +555,22 @@ struct YearRecapView: View {
     }
 
     private func rankedRow(_ rank: Int, title: String, subtitle: String? = nil, trackId: Int?,
-                           count: Int, isArtist: Bool = false, photo: URL? = nil) -> some View {
+                           count: Int, isArtist: Bool = false, photo: URL? = nil,
+                           sharedCover: Bool = false) -> some View {
         HStack(spacing: 10) {
             Text(rank.formatted())
                 .font(.display(22)).monospacedDigit().foregroundStyle(page.accent)
                 .frame(minWidth: 21)
-            ArtworkView(trackId: trackId, size: 96, fallback: title, cornerRadius: isArtist ? 24 : 9, photo: photo)
-                .frame(width: 44, height: 44)
-                .accessibilityHidden(true)
+            if sharedCover {
+                Color.clear
+                    .frame(width: 44, height: 44)
+                    .anchorPreference(key: RecapCoverAnchor.self, value: .bounds) { [.tracks: $0] }
+                    .accessibilityHidden(true)
+            } else {
+                ArtworkView(trackId: trackId, size: 96, fallback: title, cornerRadius: isArtist ? 24 : 9, photo: photo)
+                    .frame(width: 44, height: 44)
+                    .accessibilityHidden(true)
+            }
             VStack(alignment: .leading, spacing: 3) {
                 Text(title).font(.headline).lineLimit(2)
                 if let subtitle {
@@ -452,42 +591,66 @@ struct YearRecapView: View {
     }
 
     private func summary(_ recap: RecapPayload, height: CGFloat) -> some View {
-        VStack(spacing: 14) {
+        let minutes = Int(recap.stats.listenedSeconds / 60)
+        let time = minutes > 0 ? "\(minutes.formatted()) мин" : "\(Int(recap.stats.listenedSeconds).formatted()) сек"
+        let hasTime = recap.pages.contains(.time)
+        let track = recap.trackOfYear
+        let artist = recap.artistOfYear
+        let shareText = (["Мой \(recap.year) в musik"]
+            + [hasTime ? "\(time) музыки" : nil,
+               track.map { "\($0.title) — \($0.artist)" },
+               artist.map { "Артист года — \($0.artist)" }].compactMap { $0 })
+            .joined(separator: " · ")
+
+        return VStack(spacing: 14) {
             Text("Так звучал\nтвой \(String(recap.year))")
                 .font(.display(45))
                 .minimumScaleFactor(0.6)
                 .accessibilityAddTraits(.isHeader)
-            if let track = recap.stats.tracks.first {
-                coverFan(recap.stats.tracks, side: min(103, height * 0.19))
+                .recapReveal()
+            coverFan(recap.chart, side: min(103, height * 0.19))
+            if hasTime || track != nil || artist != nil {
                 VStack(spacing: 6) {
-                    Text("\(Int(recap.stats.listenedSeconds / 60).formatted()) минут вместе")
-                        .font(.title3.bold()).foregroundStyle(page.accent)
-                    Text("Трек года — \(track.title)").font(.headline).lineLimit(2)
-                    if let artist = recap.stats.artists.first {
+                    if hasTime {
+                        Text("\(time) с музыкой").font(.title3.bold()).foregroundStyle(page.accent)
+                    }
+                    if let track {
+                        Text("Трек года — \(track.title)").font(.headline).lineLimit(2)
+                    }
+                    if let artist {
                         Text("Артист года — \(artist.artist)").font(.subheadline).lineLimit(2)
                     }
                 }
                 .padding(15)
                 .frame(maxWidth: .infinity)
                 .modifier(RecapGlass(radius: 22))
+                .recapReveal(delay: 0.13)
+            }
+            if !recap.chart.isEmpty {
                 Button("Слушать плейлист года") {
                     restoreMusic = false
-                    audio?.stop()
-                    player.play(["track_ids": recap.stats.tracks.map(\.trackId), "name": "Твой \(recap.year)"])
+                    outgoingAudio?.stop()
+                    player.play(["track_ids": recap.chart.map(\.trackId), "name": "Твой \(recap.year)"])
                     dismiss()
                 }
                 .buttonStyle(PrimaryButtonStyle())
-                SwiftUI.ShareLink(item: "Мой \(recap.year) в musik · \(Int(recap.stats.listenedSeconds / 60)) мин музыки · \(track.title) — \(track.artist)") {
+                .recapReveal(delay: 0.22)
+            }
+            if hasTime || track != nil || artist != nil {
+                SwiftUI.ShareLink(item: shareText) {
                     Label("Поделиться итогами", systemImage: "square.and.arrow.up")
                         .font(.subheadline.weight(.semibold))
                         .frame(minHeight: 44)
                 }
-            } else {
-                Text("В истории пока нет треков за этот год.").foregroundStyle(Theme.cream.opacity(0.79))
+                .recapReveal(delay: 0.27)
+            }
+            if recap.pages.count == 2 {
+                Text("Пока мало данных для итогов года.").foregroundStyle(Theme.cream.opacity(0.79))
             }
             Button("Смотреть снова") { select(0) }
                 .font(.subheadline.weight(.semibold))
                 .frame(minHeight: 44)
+                .recapReveal(delay: 0.32)
         }
     }
 
@@ -506,6 +669,8 @@ struct YearRecapView: View {
                         .rotationEffect(.degrees(i == 0 ? 0 : Double(direction) * 12))
                         .offset(x: i == 0 ? 0 : direction * side * 0.64, y: i == 0 ? 0 : -side * 0.08)
                         .shadow(color: .black.opacity(0.44), radius: 10, y: 6)
+                        .recapReveal(delay: i == 0 ? 0 : 0.08 * Double(i), rise: 22,
+                                     scale: 0.8, rotation: Double(direction) * 7)
                 }
             }
             .padding(.horizontal, side * 0.66)
@@ -525,29 +690,39 @@ struct YearRecapView: View {
 
     private func select(_ newIndex: Int) {
         guard pages.indices.contains(newIndex), index != newIndex else { return }
+        fadeOutAudio()
+        holding = false
+        let next = pages[newIndex]
+        loadingClip = recap?.soundtrack(for: next) != nil
         direction = newIndex > index ? 1 : -1
-        mistColors = mistColors.moving(to: pages[newIndex].palette)
+        mistColors = mistColors.moving(to: next.palette)
         withAnimation(.easeInOut(duration: reduceMotion ? 0.18 : 0.42)) {
             index = newIndex
-            progress = page == .finish ? 1 : 0
+            progress = next == .finish ? 1 : 0
         }
-        if page == .intro || page == .finish { updateAudio() }
-        else if audio?.isPlaying == false { updateAudio() }
+    }
+
+    private func fadeOutAudio() {
+        guard let previous = audio else { return }
+        audio = nil
+        clipLight.envelope = nil
+        fadingTail = false
+        guard previous.isPlaying else {
+            previous.stop()
+            return
+        }
+        outgoingAudio?.stop()
+        outgoingAudio = previous
+        previous.setVolume(0, fadeDuration: 0.25)
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 260_000_000)
+            previous.stop()
+            if outgoingAudio === previous { outgoingAudio = nil }
+        }
     }
 
     private func fetchAudio() async {
-        loadingClip = false
-        let previous = audio
-        audio = nil
-        clipLight.envelope = nil
-        previous?.setVolume(0, fadeDuration: 0.25)
-        if let previous {
-            Task { @MainActor in
-                try? await Task.sleep(nanoseconds: 260_000_000)
-                previous.stop()
-            }
-        }
-        guard page != .intro, page != .finish, let id = backingTrack?.trackId else { return }
+        guard !Task.isCancelled, let id = backingTrack?.trackId else { return }
         loadingClip = true
         defer { if !Task.isCancelled { loadingClip = false } }
         do {
@@ -567,6 +742,7 @@ struct YearRecapView: View {
             audio = playback
             updateAudio()
 
+            loadingClip = false
             if clip.envelope == nil {
                 let data = clip.audio
                 let envelope = await Task.detached(priority: .utility) { RecapLightEnvelope.decode(mp3: data) }.value
@@ -583,12 +759,93 @@ struct YearRecapView: View {
         if paused || holding || scene != .active || page == .intro || page == .finish {
             audio.pause()
         } else if !audio.isPlaying {
+            fadingTail = false
             audio.volume = 0
-            audio.play()
-            audio.setVolume(muted ? 0 : 1, fadeDuration: 1.25)
-        } else {
+            if audio.play() {
+                let remaining = audio.duration - audio.currentTime
+                audio.setVolume(muted ? 0 : 1, fadeDuration: min(0.45, remaining * 0.25))
+            } else {
+                self.audio = nil
+                clipLight.envelope = nil
+            }
+        } else if !fadingTail || muted {
             audio.setVolume(muted ? 0 : 1, fadeDuration: 0.28)
         }
+    }
+}
+
+private struct RecapCoverAnchor: PreferenceKey {
+    static var defaultValue: [RecapPage: Anchor<CGRect>] { [:] }
+
+    static func reduce(value: inout [RecapPage: Anchor<CGRect>], nextValue: () -> [RecapPage: Anchor<CGRect>]) {
+        value.merge(nextValue(), uniquingKeysWith: { _, latest in latest })
+    }
+}
+
+private struct RecapReveal: ViewModifier {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var visible = false
+    let delay: Double
+    let rise: CGFloat
+    let scale: CGFloat
+    let rotation: Double
+
+    func body(content: Content) -> some View {
+        let shown = visible || reduceMotion
+        content
+            .scaleEffect(shown ? 1 : scale)
+            .rotationEffect(.degrees(shown ? 0 : rotation))
+            .offset(y: shown ? 0 : rise)
+            .opacity(shown ? 1 : 0)
+            .onAppear {
+                withAnimation(.timingCurve(0.18, 0.75, 0.22, 1, duration: 0.59).delay(delay)) {
+                    visible = true
+                }
+            }
+    }
+}
+
+private extension View {
+    func recapReveal(delay: Double = 0, rise: CGFloat = 17, scale: CGFloat = 1, rotation: Double = 0) -> some View {
+        modifier(RecapReveal(delay: delay, rise: rise, scale: scale, rotation: rotation))
+    }
+}
+
+private struct RecapCount: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var appeared = false
+    let value: Int
+
+    var body: some View {
+        Color.clear
+            .frame(width: 0, height: 0)
+            .modifier(RecapCountLabel(value: appeared || reduceMotion ? Double(value) : 0))
+            .accessibilityLabel(value.formatted())
+            .onAppear {
+                withAnimation(.easeOut(duration: 0.85).delay(0.1)) { appeared = true }
+            }
+    }
+}
+
+private struct RecapCountLabel: AnimatableModifier {
+    var value: Double
+    var animatableData: Double {
+        get { value }
+        set { value = newValue }
+    }
+
+    func body(content: Content) -> some View { Text(Int(value.rounded()).formatted()) }
+}
+
+private struct RecapFeatureFrame: ViewModifier {
+    let accent: Color
+
+    func body(content: Content) -> some View {
+        content
+            .padding(6)
+            .background(accent.opacity(0.15), in: RoundedRectangle(cornerRadius: 30))
+            .overlay(RoundedRectangle(cornerRadius: 30).strokeBorder(.white.opacity(0.14)))
+            .shadow(color: .black.opacity(0.34), radius: 18, y: 8)
     }
 }
 
