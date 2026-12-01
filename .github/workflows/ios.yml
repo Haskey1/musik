@@ -21,12 +21,9 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  build:
-    runs-on: macos-26-intel
-    env:
-      # On this image, Xcode 26.6 exposed only a placeholder iOS simulator destination.
-      DEVELOPER_DIR: /Applications/Xcode_26.4.1.app/Contents/Developer
-    timeout-minutes: 30
+  test:
+    runs-on: macos-26
+    timeout-minutes: 20
     defaults:
       run:
         working-directory: ios
@@ -65,6 +62,25 @@ jobs:
             >> build/xcodebuild-tests.log 2>&1 || status=$?
           grep -E '(error:|Test Case|TEST SUCCEEDED|TEST FAILED)' build/xcodebuild-tests.log || true
           exit "$status"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: xcodebuild-tests-log
+          path: ios/build/xcodebuild-tests.log
+          if-no-files-found: ignore
+
+  build:
+    runs-on: macos-26-intel
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: ios
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install XcodeGen
+        run: brew install xcodegen
+      - name: Generate Xcode project
+        run: xcodegen generate
       - name: Build (unsigned)
         run: |
           mkdir -p build
@@ -95,12 +111,18 @@ jobs:
         if: always()
         with:
           name: xcodebuild-log
-          path: |
-            ios/build/xcodebuild.log
-            ios/build/xcodebuild-tests.log
+          path: ios/build/xcodebuild.log
           if-no-files-found: ignore
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/ios-v')
+    needs: [test, build]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: Musik-unsigned-ipa
       - name: Attach to release
-        if: startsWith(github.ref, 'refs/tags/ios-v')
         uses: softprops/action-gh-release@v2
         with:
-          files: ios/build/Musik-unsigned.ipa
+          files: Musik-unsigned.ipa
