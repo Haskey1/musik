@@ -22,7 +22,10 @@ concurrency:
 
 jobs:
   build:
-    runs-on: macos-26
+    runs-on: macos-26-intel
+    env:
+      # On this image, Xcode 26.6 exposed only a placeholder iOS simulator destination.
+      DEVELOPER_DIR: /Applications/Xcode_26.4.1.app/Contents/Developer
     timeout-minutes: 30
     defaults:
       run:
