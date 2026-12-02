@@ -226,10 +226,15 @@ struct YearRecapView: View {
                         }
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .overlayPreferenceValue(RecapCoverAnchor.self) { anchors in
-                            if let track = recap.trackOfYear, let anchor = anchors[page] {
-                                sharedCover(track, anchor: anchor)
-                                    .id(reduceMotion ? page : .track)
-                                    .transition(.opacity)
+                            if let track = recap.trackOfYear {
+                                GeometryReader { overlay in
+                                    let target = anchors[page].map {
+                                        RecapCoverPlacement(page: page, rect: overlay[$0])
+                                    }
+                                    RecapSharedCover(track: track, page: page, target: target)
+                                }
+                                .allowsHitTesting(false)
+                                .accessibilityHidden(true)
                             }
                         }
                         .clipped()
@@ -363,29 +368,10 @@ struct YearRecapView: View {
         .modifier(RecapGlass(radius: 22))
     }
 
-    private func sharedCover(_ track: ListeningTrack, anchor: Anchor<CGRect>) -> some View {
-        GeometryReader { geometry in
-            let rect = geometry[anchor]
-            let radius: CGFloat = page == .track ? 24 : 9
-            ArtworkView(trackId: track.trackId, size: 640, fallback: track.title, cornerRadius: 0)
-                .frame(width: rect.width, height: rect.height)
-                .clipShape(RoundedRectangle(cornerRadius: radius))
-                .overlay {
-                    RoundedRectangle(cornerRadius: radius)
-                        .strokeBorder(.white.opacity(page == .track ? 0.25 : 0))
-                }
-                .position(x: rect.midX, y: rect.midY)
-                .animation(reduceMotion ? nil : .timingCurve(0.52, 0.04, 0.18, 1, duration: 0.51),
-                           value: page)
-        }
-        .allowsHitTesting(false)
-        .accessibilityHidden(true)
-    }
-
     @ViewBuilder
     private func content(_ recap: RecapPayload, size: CGSize) -> some View {
         let height = size.height
-        let featureSide = max(0, min(290, height * 0.52, size.width - 16))
+        let featureSide = max(0, min(290, height * 0.52, size.width - 32))
         VStack(spacing: 16) {
             Spacer(minLength: 8)
             switch page {
@@ -445,7 +431,7 @@ struct YearRecapView: View {
                         Color.clear
                             .frame(width: featureSide, height: featureSide)
                             .anchorPreference(key: RecapCoverAnchor.self, value: .bounds) { [.track: $0] }
-                            .modifier(RecapFeatureFrame(accent: page.accent))
+                            .padding(6)
                     }
                 }
             case .artist:
@@ -456,7 +442,8 @@ struct YearRecapView: View {
                             .frame(width: featureSide)
                             .overlay(RoundedRectangle(cornerRadius: 24).strokeBorder(.white.opacity(0.25)))
                             .modifier(RecapFeatureFrame(accent: page.accent))
-                            .recapReveal(scale: 0.88, rotation: -5)
+                            .modifier(RecapCoverDrift())
+                            .modifier(RecapCoverEntrance())
                     }
                 }
             case .tracks:
@@ -469,6 +456,7 @@ struct YearRecapView: View {
                             if rank != ranked.first?.offset { rowDivider }
                             rankedRow(rank + 1, title: item.title, subtitle: item.artist,
                                       trackId: item.trackId, count: item.count,
+                                      artworkDelay: 0.12 + Double(rank) * 0.1,
                                       sharedCover: item.trackId == recap.trackOfYear?.trackId)
                                 .recapReveal(delay: 0.08 + Double(rank) * 0.085, rise: rank == 0 ? 0 : 17)
                         }
@@ -488,7 +476,8 @@ struct YearRecapView: View {
                             rankedRow(rank + 1, title: item.artist,
                                       trackId: cover?.trackId,
                                       count: item.count, isArtist: true,
-                                      photo: photos.url(for: item.artist, width: 320, api: app.api))
+                                      photo: photos.url(for: item.artist, width: 320, api: app.api),
+                                      artworkDelay: 0.12 + Double(rank) * 0.13)
                                 .recapReveal(delay: 0.08 + Double(rank) * 0.12, scale: 0.94)
                         }
                     }
@@ -502,7 +491,8 @@ struct YearRecapView: View {
                             .frame(width: featureSide)
                             .overlay(RoundedRectangle(cornerRadius: 24).strokeBorder(.white.opacity(0.25)))
                             .modifier(RecapFeatureFrame(accent: page.accent))
-                            .recapReveal(scale: 0.85, rotation: -8)
+                            .modifier(RecapCoverDrift())
+                            .modifier(RecapCoverEntrance(roll: -10))
                     }
                     Text("За год у этого артиста ты включал только этот трек.")
                         .font(.subheadline)
@@ -556,7 +546,7 @@ struct YearRecapView: View {
 
     private func rankedRow(_ rank: Int, title: String, subtitle: String? = nil, trackId: Int?,
                            count: Int, isArtist: Bool = false, photo: URL? = nil,
-                           sharedCover: Bool = false) -> some View {
+                           artworkDelay: Double, sharedCover: Bool = false) -> some View {
         HStack(spacing: 10) {
             Text(rank.formatted())
                 .font(.display(22)).monospacedDigit().foregroundStyle(page.accent)
@@ -569,6 +559,8 @@ struct YearRecapView: View {
             } else {
                 ArtworkView(trackId: trackId, size: 96, fallback: title, cornerRadius: isArtist ? 24 : 9, photo: photo)
                     .frame(width: 44, height: 44)
+                    .modifier(RecapCoverEntrance(delay: artworkDelay, from: CGSize(width: -10, height: 8),
+                                                 roll: -14, yaw: -42))
                     .accessibilityHidden(true)
             }
             VStack(alignment: .leading, spacing: 3) {
@@ -661,18 +653,24 @@ struct YearRecapView: View {
             ZStack {
                 ForEach(covers.indices.reversed(), id: \.self) { i in
                     let track = covers[i]
-                    let direction: CGFloat = i == 1 ? -1 : 1
-                    ArtworkView(trackId: track.trackId, fallback: track.title, cornerRadius: 15)
+                    let direction: CGFloat = i == 0 ? 0 : i == 1 ? -1 : 1
+                    ArtworkView(trackId: track.trackId, size: i == 0 ? 640 : 256,
+                                fallback: track.title, cornerRadius: 15)
                         .frame(width: side)
                         .overlay(RoundedRectangle(cornerRadius: 15).strokeBorder(.white.opacity(0.24)))
                         .scaleEffect(i == 0 ? 1 : 0.85)
-                        .rotationEffect(.degrees(i == 0 ? 0 : Double(direction) * 12))
-                        .offset(x: i == 0 ? 0 : direction * side * 0.64, y: i == 0 ? 0 : -side * 0.08)
                         .shadow(color: .black.opacity(0.44), radius: 10, y: 6)
-                        .recapReveal(delay: i == 0 ? 0 : 0.08 * Double(i), rise: 22,
-                                     scale: 0.8, rotation: Double(direction) * 7)
+                        .modifier(RecapCoverEntrance(
+                            delay: 0.13 * Double(i),
+                            from: CGSize(width: -direction * side * 0.12, height: 24),
+                            to: CGSize(width: direction * side * 0.66, height: i == 0 ? 0 : -side * 0.08),
+                            roll: Double(direction) * -9,
+                            finalRoll: Double(direction) * 15,
+                            yaw: i == 0 ? -19 : Double(direction) * 24
+                        ))
                 }
             }
+            .modifier(RecapCoverDrift())
             .padding(.horizontal, side * 0.66)
             .padding(.top, side * 0.13)
             .accessibilityHidden(true)
@@ -782,19 +780,116 @@ private struct RecapCoverAnchor: PreferenceKey {
     }
 }
 
+private struct RecapCoverPlacement: Equatable {
+    let page: RecapPage
+    let rect: CGRect
+
+    var featured: Bool { page == .track }
+}
+
+private struct RecapSharedCover: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var displayed: RecapCoverPlacement?
+    let track: ListeningTrack
+    let page: RecapPage
+    let target: RecapCoverPlacement?
+
+    var body: some View {
+        ZStack {
+            if let displayed {
+                let rect = displayed.rect
+                let shape = RoundedRectangle(cornerRadius: displayed.featured ? 24 : 9, style: .continuous)
+                ArtworkView(trackId: track.trackId, size: 640, fallback: track.title, cornerRadius: 0)
+                    .frame(width: rect.width, height: rect.height)
+                    .clipShape(shape)
+                    .overlay(shape.strokeBorder(.white.opacity(displayed.featured ? 0.25 : 0)))
+                    .modifier(RecapFeatureFrame(accent: RecapPage.track.accent, expanded: displayed.featured))
+                    .modifier(RecapCoverDrift(strength: displayed.featured ? 1 : 0))
+                    .modifier(RecapCoverEntrance())
+                    .position(x: rect.midX, y: rect.midY)
+                    .transition(.opacity)
+            }
+        }
+        .onAppear { placeCover() }
+        .onChange(of: target) { _ in placeCover() }
+        .onChange(of: page) { _ in placeCover() }
+    }
+
+    private func placeCover() {
+        guard page == .track || page == .tracks else {
+            withAnimation(.easeOut(duration: 0.2)) { displayed = nil }
+            return
+        }
+        // The new scroll view can resolve its anchor after the old page has started leaving.
+        // Keep the same artwork at its last position until the new destination is known.
+        guard let target, target.rect.width > 0, target.rect.height > 0, displayed != target else { return }
+        if !reduceMotion, let displayed, displayed.page != target.page {
+            withAnimation(.timingCurve(0.52, 0.04, 0.18, 1, duration: 0.72)) {
+                self.displayed = target
+            }
+        } else {
+            withAnimation(nil) { displayed = target }
+        }
+    }
+}
+
+private struct RecapCoverEntrance: ViewModifier {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var entered = false
+    var delay: Double = 0
+    var from = CGSize(width: 0, height: 24)
+    var to = CGSize.zero
+    var roll: Double = -7
+    var finalRoll: Double = 0
+    var yaw: Double = -30
+
+    func body(content: Content) -> some View {
+        let visible = entered || reduceMotion
+        content
+            .scaleEffect(visible ? 1 : 0.72)
+            .rotation3DEffect(.degrees(visible ? 0 : yaw), axis: (x: 0, y: 1, z: 0), perspective: 0.4)
+            .rotationEffect(.degrees(visible ? finalRoll : roll))
+            .offset(visible ? to : from)
+            .opacity(visible ? 1 : 0)
+            .onAppear {
+                withAnimation(.timingCurve(0.18, 0.75, 0.22, 1, duration: 0.78).delay(delay)) {
+                    entered = true
+                }
+            }
+    }
+}
+
+private struct RecapCoverDrift: ViewModifier {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var scene
+    var strength: Double = 1
+
+    func body(content: Content) -> some View {
+        let amount = reduceMotion ? 0 : strength
+        TimelineView(.animation(minimumInterval: 1.0 / 24, paused: amount == 0 || scene != .active)) { timeline in
+            let elapsed = timeline.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 5.2)
+            let phase = elapsed * 2 * Double.pi / 5.2
+            content
+                .scaleEffect(1 + CGFloat(amount * 0.023 * (1 + sin(phase))))
+                .rotation3DEffect(.degrees(amount * 16 * sin(phase)),
+                                  axis: (x: 0.16, y: 1, z: 0), perspective: 0.48)
+                .rotationEffect(.degrees(amount * 3.8 * cos(phase)))
+                .offset(y: CGFloat(amount * 8 * cos(phase)))
+        }
+    }
+}
+
 private struct RecapReveal: ViewModifier {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var visible = false
     let delay: Double
     let rise: CGFloat
     let scale: CGFloat
-    let rotation: Double
 
     func body(content: Content) -> some View {
         let shown = visible || reduceMotion
         content
             .scaleEffect(shown ? 1 : scale)
-            .rotationEffect(.degrees(shown ? 0 : rotation))
             .offset(y: shown ? 0 : rise)
             .opacity(shown ? 1 : 0)
             .onAppear {
@@ -806,8 +901,8 @@ private struct RecapReveal: ViewModifier {
 }
 
 private extension View {
-    func recapReveal(delay: Double = 0, rise: CGFloat = 17, scale: CGFloat = 1, rotation: Double = 0) -> some View {
-        modifier(RecapReveal(delay: delay, rise: rise, scale: scale, rotation: rotation))
+    func recapReveal(delay: Double = 0, rise: CGFloat = 17, scale: CGFloat = 1) -> some View {
+        modifier(RecapReveal(delay: delay, rise: rise, scale: scale))
     }
 }
 
@@ -839,13 +934,15 @@ private struct RecapCountLabel: AnimatableModifier {
 
 private struct RecapFeatureFrame: ViewModifier {
     let accent: Color
+    var expanded = true
 
     func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: expanded ? 30 : 9)
         content
-            .padding(6)
-            .background(accent.opacity(0.15), in: RoundedRectangle(cornerRadius: 30))
-            .overlay(RoundedRectangle(cornerRadius: 30).strokeBorder(.white.opacity(0.14)))
-            .shadow(color: .black.opacity(0.34), radius: 18, y: 8)
+            .padding(expanded ? 6 : 0)
+            .background(accent.opacity(expanded ? 0.15 : 0), in: shape)
+            .overlay(shape.strokeBorder(.white.opacity(expanded ? 0.14 : 0)))
+            .shadow(color: .black.opacity(expanded ? 0.34 : 0), radius: expanded ? 18 : 0, y: expanded ? 8 : 0)
     }
 }
 
