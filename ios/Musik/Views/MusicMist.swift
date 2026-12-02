@@ -73,6 +73,30 @@ struct MusicMist: View {
         var accent: CGFloat = 0
     }
 
+    struct Cover {
+        let rect: CGRect
+        let displacement: CGVector
+        let halo: CGFloat
+
+        var center: CGPoint { CGPoint(x: rect.midX, y: rect.midY) }
+        var width: CGFloat { max(rect.width, rect.height) }
+        var weight: CGFloat { min(1, width / 145) }
+
+        func push(_ point: CGPoint, phase: CGFloat) -> CGPoint {
+            let dx = point.x - center.x
+            let dy = point.y - center.y
+            let distance = hypot(dx, dy)
+            let influence = max(0, 1 - distance / (width * 0.94 + 44))
+            let falloff = weight * influence * influence
+            let distanceScale = max(distance, 26)
+            let pressure = (42 + 8 * sin(phase)) / distanceScale
+            let wakeX = min(23, max(-23, displacement.dx * 4))
+            let wakeY = min(23, max(-23, displacement.dy * 4))
+            return CGPoint(x: point.x + (dx * pressure + wakeX) * falloff,
+                           y: point.y + (dy * pressure + wakeY) * falloff)
+        }
+    }
+
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
     @State private var isVisible = false
@@ -82,6 +106,7 @@ struct MusicMist: View {
     let animate: Bool
     var style: Style = .radio
     var audioActive = false
+    var cover: ((Date) -> Cover?)? = nil
     var readLight: ((Bool) -> Light)? = nil
 
     var body: some View {
@@ -91,8 +116,9 @@ struct MusicMist: View {
             let phase = reduceMotion ? 0 : CGFloat(elapsed / 18 * 2 * .pi)
             let palette = paused ? colors.target : colors.palette(at: timeline.date)
             let lighting = reduceMotion ? Light() : (readLight?(audioActive && !paused) ?? Light())
+            let cover = self.cover?(timeline.date)
             Canvas(opaque: true) { context, size in
-                draw(in: context, size: size, phase: phase, palette: palette, lighting: lighting)
+                draw(in: context, size: size, phase: phase, palette: palette, lighting: lighting, cover: cover)
             }
         }
         .task {
@@ -105,7 +131,7 @@ struct MusicMist: View {
     }
 
     private func draw(in context: GraphicsContext, size: CGSize, phase: CGFloat,
-                      palette: MistPalette, lighting: Light) {
+                      palette: MistPalette, lighting: Light, cover: Cover?) {
         let span = style.span(for: size)
         let origin = style.origin
         let level = lighting.glow
@@ -115,6 +141,7 @@ struct MusicMist: View {
         let warm = Color(hue: palette.primary, saturation: 0.76, brightness: 0.99)
         let cool = Color(hue: palette.secondary, saturation: 0.66, brightness: 0.95)
         let light = Color(hue: palette.primary, saturation: 0.36, brightness: 1)
+        func pushed(_ point: CGPoint) -> CGPoint { cover?.push(point, phase: phase) ?? point }
 
         context.fill(bounds, with: .linearGradient(
             Gradient(colors: [Color(hue: palette.primary, saturation: 0.56, brightness: 0.26),
@@ -123,8 +150,8 @@ struct MusicMist: View {
             startPoint: .zero, endPoint: CGPoint(x: size.width * 0.85, y: size.height)
         ))
 
-        let core = CGPoint(x: size.width * origin.x + span * 0.14 * sin(phase),
-                           y: size.height * origin.y + span * 0.07 * cos(2 * phase))
+        let core = pushed(CGPoint(x: size.width * origin.x + span * 0.14 * sin(phase),
+                                  y: size.height * origin.y + span * 0.07 * cos(2 * phase)))
         context.fill(bounds, with: .radialGradient(
             Gradient(stops: [
                 .init(color: light.opacity(0.42 + 0.32 * Double(accent)), location: 0),
@@ -138,19 +165,60 @@ struct MusicMist: View {
         // The accent opens the warm core while the full signal lights the outer cloud.
         if let textures {
             drawCloud(textures.outer, in: context, tint: cool,
-                      at: CGPoint(x: size.width * (origin.x + 0.12) + span * 0.16 * cos(phase + 1.2),
-                                  y: size.height * (origin.y + 0.13) + span * 0.15 * sin(phase + 0.7)),
+                      at: pushed(CGPoint(x: size.width * (origin.x + 0.12) + span * 0.16 * cos(phase + 1.2),
+                                         y: size.height * (origin.y + 0.13) + span * 0.15 * sin(phase + 0.7))),
                       width: span * (1.85 + 0.24 * level), height: span * 1.54,
                       angle: -24 + 19 * sin(phase), opacity: 0.50 + 0.32 * Double(level))
             drawCloud(textures.core, in: context, tint: light, at: core,
                       width: span * (1.31 + 0.47 * accent), height: span * (1.27 + 0.31 * accent),
                       angle: 18 * cos(phase), opacity: 0.56 + 0.30 * Double(accent))
             drawCloud(textures.outer, in: context, tint: warm,
-                      at: CGPoint(x: size.width * (origin.x - 0.05) - span * 0.14 * cos(phase),
-                                  y: size.height * (origin.y + 0.34) + span * 0.07 * sin(2 * phase)),
+                      at: pushed(CGPoint(x: size.width * (origin.x - 0.05) - span * 0.14 * cos(phase),
+                                         y: size.height * (origin.y + 0.34) + span * 0.07 * sin(2 * phase))),
                       width: span * 1.73, height: span * (0.92 + 0.15 * level),
                       angle: 145 + 16 * cos(phase + 0.7), opacity: 0.29 + 0.13 * Double(level))
         }
+        if let cover {
+            drawWake(cover, in: context, tint: cool, lighting: lighting)
+            drawHalo(cover, in: context, tint: light, outer: warm, lighting: lighting)
+        }
+    }
+
+    private func drawWake(_ cover: Cover, in context: GraphicsContext, tint: Color, lighting: Light) {
+        let motion = cover.displacement
+        let distance = hypot(motion.dx, motion.dy)
+        guard distance > 0 else { return }
+        let spread = cover.width * 0.55
+        let center = CGPoint(x: cover.center.x - motion.dx / distance * spread,
+                             y: cover.center.y - motion.dy / distance * spread)
+        drawCloud(textures?.outer, in: context, tint: tint, at: center,
+                  width: cover.width * 1.32, height: cover.width * 0.56,
+                  angle: atan2(motion.dy, motion.dx) * 180 / .pi,
+                  opacity: Double(cover.weight * min(1, sqrt(distance / 11)) * (0.32 + 0.12 * lighting.glow)))
+    }
+
+    private func drawHalo(_ cover: Cover, in context: GraphicsContext,
+                          tint: Color, outer: Color, lighting: Light) {
+        let strength = Double(cover.halo * (0.42 + 0.58 * cover.weight))
+        guard strength > 0 else { return }
+        let spread = 0.75 + 0.12 * lighting.accent
+        let radiusX = cover.rect.width * spread + 12
+        let radiusY = cover.rect.height * spread + 12
+        let glow = Double(lighting.glow)
+        let bass = Double(lighting.accent)
+        var layer = context
+        layer.translateBy(x: cover.center.x, y: cover.center.y)
+        layer.scaleBy(x: radiusX / radiusY, y: 1)
+        let ellipse = Path(ellipseIn: CGRect(x: -radiusY, y: -radiusY, width: radiusY * 2, height: radiusY * 2))
+        layer.fill(ellipse, with: .radialGradient(
+            Gradient(stops: [
+                .init(color: tint.opacity(strength * (0.28 + 0.27 * glow + 0.10 * bass)), location: 0),
+                .init(color: tint.opacity(strength * (0.23 + 0.28 * glow + 0.11 * bass)), location: 0.58),
+                .init(color: outer.opacity(strength * (0.11 + 0.16 * glow)), location: 0.79),
+                .init(color: .clear, location: 1),
+            ]),
+            center: .zero, startRadius: 0, endRadius: radiusY
+        ))
     }
 
     private func drawCloud(_ texture: CGImage?, in context: GraphicsContext, tint: Color,

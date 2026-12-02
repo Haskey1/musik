@@ -177,6 +177,10 @@ struct YearRecapView: View {
     @State private var clipLight = RecapClipLighting()
     @State private var mistColors = MistPaletteTransition(target: RecapPage.intro.palette)
     @State private var clips: [Int: CachedRecapClip] = [:]
+    @State private var coverLayout = RecapCoverLayout()
+    @State private var coverDeparture: RecapCoverDeparture?
+    @State private var coverFlight: RecapCoverFlight?
+    @State private var coverLightAt = Date()
 
     private var pages: [RecapPage] { recap?.pages ?? [] }
     private var page: RecapPage { pages.indices.contains(index) ? pages[index] : .intro }
@@ -184,9 +188,13 @@ struct YearRecapView: View {
 
     var body: some View {
         ZStack {
-            MusicMist(colors: mistColors, animate: true, style: .recap,
-                      audioActive: page != .intro && page != .finish && !muted) { active in
-                clipLight.read(from: active ? audio : nil)
+            GeometryReader { background in
+                let origin = background.frame(in: .named(RecapCoverLayout.coordinateSpace)).origin
+                MusicMist(colors: mistColors, animate: true, style: .recap,
+                          audioActive: page != .intro && page != .finish && !muted,
+                          cover: { mistCover(at: $0, origin: origin) }) { active in
+                    clipLight.read(from: active ? audio : nil)
+                }
             }
             .ignoresSafeArea()
 
@@ -223,19 +231,20 @@ struct YearRecapView: View {
                             .transition(reduceMotion ? .opacity : .asymmetric(
                                 insertion: .opacity,
                                 removal: .offset(x: -17 * direction).combined(with: .opacity)))
+                            if let coverFlight, let track = recap.trackOfYear, !reduceMotion {
+                                RecapCoverFlightView(track: track, flight: coverFlight)
+                                    .transition(.identity)
+                                    .zIndex(1)
+                            }
                         }
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .overlayPreferenceValue(RecapCoverAnchor.self) { anchors in
-                            if let track = recap.trackOfYear {
-                                GeometryReader { overlay in
-                                    let target = anchors[page].map {
-                                        RecapCoverPlacement(page: page, rect: overlay[$0])
-                                    }
-                                    RecapSharedCover(track: track, page: page, target: target)
-                                }
-                                .allowsHitTesting(false)
-                                .accessibilityHidden(true)
-                            }
+                        .background {
+                            Color.clear.preference(
+                                key: RecapCoverLayoutKey.self,
+                                value: RecapCoverLayout(
+                                    viewport: geometry.frame(in: .named(RecapCoverLayout.coordinateSpace))
+                                )
+                            )
                         }
                         .clipped()
                         .offset(x: reduceMotion ? 0 : drag * 0.48)
@@ -274,6 +283,11 @@ struct YearRecapView: View {
             .frame(maxWidth: 560)
             .zIndex(3)
         }
+        .coordinateSpace(name: RecapCoverLayout.coordinateSpace)
+        .onPreferenceChange(RecapCoverLayoutKey.self) { layout in
+            coverLayout = layout
+            startCoverFlight(in: layout)
+        }
         .foregroundStyle(Theme.cream)
         .preferredColorScheme(.dark)
         .task {
@@ -282,6 +296,18 @@ struct YearRecapView: View {
             await load()
         }
         .task(id: page) { await fetchAudio() }
+        .task(id: coverFlight) {
+            guard let flight = coverFlight else { return }
+            do { try await Task.sleep(nanoseconds: UInt64(RecapCoverFlight.duration * 1_000_000_000)) }
+            catch { return }
+            if coverFlight == flight { coverFlight = nil }
+        }
+        .onChange(of: reduceMotion) { reduced in
+            if reduced {
+                coverDeparture = nil
+                coverFlight = nil
+            }
+        }
         .task(id: index) {
             while !Task.isCancelled {
                 do { try await Task.sleep(nanoseconds: 100_000_000) } catch { return }
@@ -428,10 +454,14 @@ struct YearRecapView: View {
                 if let track = recap.trackOfYear {
                     featureCard(heading: "Твой трек года", title: track.title, subtitle: track.artist,
                                 count: track.count) {
-                        Color.clear
-                            .frame(width: featureSide, height: featureSide)
-                            .anchorPreference(key: RecapCoverAnchor.self, value: .bounds) { [.track: $0] }
-                            .padding(6)
+                        ArtworkView(trackId: track.trackId, size: 640, fallback: track.title, cornerRadius: 24)
+                            .frame(width: featureSide)
+                            .recapCoverFrame(for: .track)
+                            .overlay(RoundedRectangle(cornerRadius: 24).strokeBorder(.white.opacity(0.25)))
+                            .modifier(RecapFeatureFrame(accent: page.accent))
+                            .modifier(RecapCoverDrift())
+                            .modifier(RecapCoverEntrance())
+                            .modifier(RecapCoverHandoff(flight: flight(for: .track)))
                     }
                 }
             case .artist:
@@ -440,6 +470,7 @@ struct YearRecapView: View {
                         ArtworkView(trackId: track.trackId, size: 640, fallback: artist.artist, cornerRadius: 24,
                                     photo: photos.url(for: artist.artist, width: 640, api: app.api))
                             .frame(width: featureSide)
+                            .recapCoverFrame(for: .artist)
                             .overlay(RoundedRectangle(cornerRadius: 24).strokeBorder(.white.opacity(0.25)))
                             .modifier(RecapFeatureFrame(accent: page.accent))
                             .modifier(RecapCoverDrift())
@@ -489,6 +520,7 @@ struct YearRecapView: View {
                                 subtitle: track.artist, count: track.count) {
                         ArtworkView(trackId: track.trackId, size: 640, fallback: track.title, cornerRadius: 24)
                             .frame(width: featureSide)
+                            .recapCoverFrame(for: .repeatTrack)
                             .overlay(RoundedRectangle(cornerRadius: 24).strokeBorder(.white.opacity(0.25)))
                             .modifier(RecapFeatureFrame(accent: page.accent))
                             .modifier(RecapCoverDrift())
@@ -552,9 +584,10 @@ struct YearRecapView: View {
                 .font(.display(22)).monospacedDigit().foregroundStyle(page.accent)
                 .frame(minWidth: 21)
             if sharedCover {
-                Color.clear
+                ArtworkView(trackId: trackId, size: 640, fallback: title, cornerRadius: 9)
                     .frame(width: 44, height: 44)
-                    .anchorPreference(key: RecapCoverAnchor.self, value: .bounds) { [.tracks: $0] }
+                    .recapCoverFrame(for: .tracks)
+                    .modifier(RecapCoverHandoff(flight: flight(for: .tracks)))
                     .accessibilityHidden(true)
             } else {
                 ArtworkView(trackId: trackId, size: 96, fallback: title, cornerRadius: isArtist ? 24 : 9, photo: photo)
@@ -670,16 +703,21 @@ struct YearRecapView: View {
                         ))
                 }
             }
-            .modifier(RecapCoverDrift())
             .padding(.horizontal, side * 0.66)
             .padding(.top, side * 0.13)
+            .recapCoverFrame(for: page)
+            .modifier(RecapCoverDrift())
             .accessibilityHidden(true)
         }
     }
 
     private func load() async {
         error = false
-        do { recap = try await app.api.get("/api/year-recap") }
+        do {
+            let result: RecapPayload = try await app.api.get("/api/year-recap")
+            coverLightAt = Date().addingTimeInterval(0.24)
+            recap = result
+        }
         catch is CancellationError { return }
         catch { self.error = true }
     }
@@ -688,9 +726,17 @@ struct YearRecapView: View {
 
     private func select(_ newIndex: Int) {
         guard pages.indices.contains(newIndex), index != newIndex else { return }
+        let next = pages[newIndex]
+        let now = Date()
+        coverDeparture = nil
+        if !reduceMotion, (page == .track && next == .tracks) || (page == .tracks && next == .track),
+           let rect = movingCoverRect(at: now) ?? coverLayout.visibleFrame(for: page) {
+            coverDeparture = RecapCoverDeparture(from: rect, page: next, requestedAt: now)
+        }
+        coverFlight = nil
+        coverLightAt = now.addingTimeInterval(0.24)
         fadeOutAudio()
         holding = false
-        let next = pages[newIndex]
         loadingClip = recap?.soundtrack(for: next) != nil
         direction = newIndex > index ? 1 : -1
         mistColors = mistColors.moving(to: next.palette)
@@ -698,6 +744,51 @@ struct YearRecapView: View {
             index = newIndex
             progress = next == .finish ? 1 : 0
         }
+        startCoverFlight(in: coverLayout)
+    }
+
+    private func startCoverFlight(in layout: RecapCoverLayout) {
+        guard let departure = coverDeparture, departure.page == page,
+              let destination = layout.visibleFrame(for: page) else { return }
+        coverDeparture = nil
+        if let flight = departure.flight(to: destination, at: Date()) {
+            coverFlight = flight
+            coverLightAt = flight.startedAt.addingTimeInterval(RecapCoverFlight.duration - 0.13)
+        }
+    }
+
+    private func flight(for page: RecapPage) -> RecapCoverFlight? {
+        coverFlight?.page == page ? coverFlight : nil
+    }
+
+    private func movingCoverRect(at date: Date) -> CGRect? {
+        guard let flight = flight(for: page), flight.progress(at: date) < 1 else { return nil }
+        return flight.rect(at: date)
+    }
+
+    private func mistCover(at date: Date, origin: CGPoint) -> MusicMist.Cover? {
+        let earlier = date.addingTimeInterval(-0.09)
+        let rect: CGRect
+        let previous: CGRect
+        if let moving = movingCoverRect(at: date), let flight = flight(for: page) {
+            rect = moving
+            previous = flight.rect(at: earlier)
+        } else if let settled = coverLayout.visibleFrame(for: page) {
+            func frame(at time: Date) -> CGRect {
+                let drift = reduceMotion || page == .tracks ? .zero : RecapCoverDrift.offset(at: time)
+                return settled.offsetBy(dx: drift.width, dy: drift.height)
+            }
+            rect = frame(at: date)
+            previous = frame(at: earlier)
+        } else {
+            return nil
+        }
+        let arrival = reduceMotion ? 1 : min(1, max(0, date.timeIntervalSince(coverLightAt) / 0.46))
+        return MusicMist.Cover(
+            rect: rect.offsetBy(dx: -origin.x, dy: -origin.y),
+            displacement: CGVector(dx: rect.midX - previous.midX, dy: rect.midY - previous.midY),
+            halo: CGFloat(arrival * arrival * (3 - 2 * arrival))
+        )
     }
 
     private func fadeOutAudio() {
@@ -772,67 +863,6 @@ struct YearRecapView: View {
     }
 }
 
-private struct RecapCoverAnchor: PreferenceKey {
-    static var defaultValue: [RecapPage: Anchor<CGRect>] { [:] }
-
-    static func reduce(value: inout [RecapPage: Anchor<CGRect>], nextValue: () -> [RecapPage: Anchor<CGRect>]) {
-        value.merge(nextValue(), uniquingKeysWith: { _, latest in latest })
-    }
-}
-
-private struct RecapCoverPlacement: Equatable {
-    let page: RecapPage
-    let rect: CGRect
-
-    var featured: Bool { page == .track }
-}
-
-private struct RecapSharedCover: View {
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var displayed: RecapCoverPlacement?
-    let track: ListeningTrack
-    let page: RecapPage
-    let target: RecapCoverPlacement?
-
-    var body: some View {
-        ZStack {
-            if let displayed {
-                let rect = displayed.rect
-                let shape = RoundedRectangle(cornerRadius: displayed.featured ? 24 : 9, style: .continuous)
-                ArtworkView(trackId: track.trackId, size: 640, fallback: track.title, cornerRadius: 0)
-                    .frame(width: rect.width, height: rect.height)
-                    .clipShape(shape)
-                    .overlay(shape.strokeBorder(.white.opacity(displayed.featured ? 0.25 : 0)))
-                    .modifier(RecapFeatureFrame(accent: RecapPage.track.accent, expanded: displayed.featured))
-                    .modifier(RecapCoverDrift(strength: displayed.featured ? 1 : 0))
-                    .modifier(RecapCoverEntrance())
-                    .position(x: rect.midX, y: rect.midY)
-                    .transition(.opacity)
-            }
-        }
-        .onAppear { placeCover() }
-        .onChange(of: target) { _ in placeCover() }
-        .onChange(of: page) { _ in placeCover() }
-    }
-
-    private func placeCover() {
-        guard page == .track || page == .tracks else {
-            withAnimation(.easeOut(duration: 0.2)) { displayed = nil }
-            return
-        }
-        // The new scroll view can resolve its anchor after the old page has started leaving.
-        // Keep the same artwork at its last position until the new destination is known.
-        guard let target, target.rect.width > 0, target.rect.height > 0, displayed != target else { return }
-        if !reduceMotion, let displayed, displayed.page != target.page {
-            withAnimation(.timingCurve(0.52, 0.04, 0.18, 1, duration: 0.72)) {
-                self.displayed = target
-            }
-        } else {
-            withAnimation(nil) { displayed = target }
-        }
-    }
-}
-
 private struct RecapCoverEntrance: ViewModifier {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var entered = false
@@ -856,26 +886,6 @@ private struct RecapCoverEntrance: ViewModifier {
                     entered = true
                 }
             }
-    }
-}
-
-private struct RecapCoverDrift: ViewModifier {
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.scenePhase) private var scene
-    var strength: Double = 1
-
-    func body(content: Content) -> some View {
-        let amount = reduceMotion ? 0 : strength
-        TimelineView(.animation(minimumInterval: 1.0 / 24, paused: amount == 0 || scene != .active)) { timeline in
-            let elapsed = timeline.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 5.2)
-            let phase = elapsed * 2 * Double.pi / 5.2
-            content
-                .scaleEffect(1 + CGFloat(amount * 0.023 * (1 + sin(phase))))
-                .rotation3DEffect(.degrees(amount * 16 * sin(phase)),
-                                  axis: (x: 0.16, y: 1, z: 0), perspective: 0.48)
-                .rotationEffect(.degrees(amount * 3.8 * cos(phase)))
-                .offset(y: CGFloat(amount * 8 * cos(phase)))
-        }
     }
 }
 
@@ -934,15 +944,14 @@ private struct RecapCountLabel: AnimatableModifier {
 
 private struct RecapFeatureFrame: ViewModifier {
     let accent: Color
-    var expanded = true
 
     func body(content: Content) -> some View {
-        let shape = RoundedRectangle(cornerRadius: expanded ? 30 : 9)
+        let shape = RoundedRectangle(cornerRadius: 30)
         content
-            .padding(expanded ? 6 : 0)
-            .background(accent.opacity(expanded ? 0.15 : 0), in: shape)
-            .overlay(shape.strokeBorder(.white.opacity(expanded ? 0.14 : 0)))
-            .shadow(color: .black.opacity(expanded ? 0.34 : 0), radius: expanded ? 18 : 0, y: expanded ? 8 : 0)
+            .padding(6)
+            .background(accent.opacity(0.15), in: shape)
+            .overlay(shape.strokeBorder(.white.opacity(0.14)))
+            .shadow(color: .black.opacity(0.34), radius: 18, y: 8)
     }
 }
 
