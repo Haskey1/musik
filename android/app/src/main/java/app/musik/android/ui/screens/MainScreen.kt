@@ -160,11 +160,12 @@ fun MainScreen(state: AppState) {
                 },
             ) { padding ->
                 NavHost(nav, startDestination = initialTab, modifier = Modifier.padding(bottom = padding.calculateBottomPadding())) {
-                    composable(Routes.HOME) { HomeScreen() }
+                    composable(Routes.HOME) { HomeScreen(animate = route == Routes.HOME && !showPlayer) }
                     composable(Routes.LIBRARY) { LibraryScreen() }
                     composable(Routes.DOWNLOADS) { DownloadsScreen() }
                     composable(Routes.PROFILE) { ProfileScreen() }
                     composable(Routes.SEARCH) { SearchScreen() }
+                    composable(Routes.SAVED_SEARCH) { SearchScreen(savedOnly = true) }
                     composable(Routes.ARTIST, arguments = listOf(navArgument("name") { type = NavType.StringType })) { e ->
                         ArtistScreen(e.arguments?.getString("name") ?: "")
                     }
@@ -206,28 +207,32 @@ private fun MiniPlayer(onOpen: () -> Unit) {
             .shadow(18.dp, RoundedCornerShape(22.dp))
             .clip(RoundedCornerShape(22.dp))
             .background(MusikColors.surface.copy(alpha = 0.92f))
-            .border(1.dp, Color.White.copy(alpha = 0.1f), RoundedCornerShape(22.dp))
-            .clickable(onClick = onOpen)
-            .pointerInput(track.id) {
-                detectHorizontalDragGestures(onDragStart = { drag = 0f }, onDragEnd = {
-                    if (abs(drag) > threshold) { Haptics.tick(context, App.settings); if (drag < 0) player.skip() else player.back() }
-                    drag = 0f
-                }, onDragCancel = { drag = 0f }) { change, delta -> change.consume(); drag += delta }
-            },
+            .border(1.dp, Color.White.copy(alpha = 0.1f), RoundedCornerShape(22.dp)),
     ) {
         Row(
             Modifier.padding(start = 8.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Artwork(track.id, Modifier.size(42.dp), 96, track.displayTitle, RoundedCornerShape(8.dp))
-            Column(Modifier.weight(1f)) {
+            Row(Modifier.weight(1f).clickable(onClickLabel = "Открыть плеер", onClick = onOpen)
+                .pointerInput(track.id, threshold) {
+                    detectHorizontalDragGestures(onDragStart = { drag = 0f }, onDragEnd = {
+                        if (abs(drag) > threshold) {
+                            Haptics.tick(context, App.settings)
+                            if (drag < 0) player.skip() else player.back()
+                        }
+                        drag = 0f
+                    }, onDragCancel = { drag = 0f }) { change, delta -> change.consume(); drag += delta }
+                }, horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                Artwork(track.id, Modifier.size(42.dp), 96, track.displayTitle, RoundedCornerShape(8.dp))
+                Column(Modifier.weight(1f)) {
                 Text(track.displayTitle, Modifier.basicMarquee(iterations = Int.MAX_VALUE), maxLines = 1, softWrap = false, fontWeight = FontWeight.SemiBold)
                 Text(
                     if (player.offlineMode) "офлайн · ${track.displayArtist}" else track.displayArtist,
                     maxLines = 1, overflow = TextOverflow.Ellipsis,
                     color = MusikColors.muted, style = MaterialTheme.typography.bodySmall,
                 )
+                }
             }
             IconButton(onClick = { Haptics.press(context, App.settings); player.togglePlay() }) {
                 if (player.isBuffering || player.busy) {

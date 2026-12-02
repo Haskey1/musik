@@ -553,7 +553,8 @@ func TestSharePlaybackDoesNotWriteOwnerData(t *testing.T) {
 func TestDislikeAndEarlySkipStayOffPositiveTaste(t *testing.T) {
 	engine := testEngine(t)
 	insertPlaybackTracks(t, engine)
-	session := engine.Start("radio", nil, nil)
+	seed := int64(11)
+	session := engine.Start("radio", &seed, nil)
 	session.Lock()
 	defer session.Unlock()
 	engine.Taste.UpdateEMA([]float32{1, 0}, 1, 0.5)

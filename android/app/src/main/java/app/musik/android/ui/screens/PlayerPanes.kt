@@ -3,6 +3,11 @@ package app.musik.android.ui.screens
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -52,17 +57,25 @@ import app.musik.android.ui.EmptyHint
 import app.musik.android.ui.MusikColors
 import kotlin.math.exp
 import kotlin.math.ln
+import kotlinx.coroutines.CancellationException
 
 /** Plain or time-synced (LRC) lyrics; the synced line under the playhead is highlighted. */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun LyricsPane(trackId: Int) {
+fun LyricsPane(trackId: Int, follow: Boolean) {
     val player = App.player
-    var lyrics by remember { mutableStateOf<Lyrics?>(null) }
-    var lines by remember { mutableStateOf<List<Pair<Double, String>>>(emptyList()) }
-    var loading by remember { mutableStateOf(true) }
+    var lyrics by remember(trackId) { mutableStateOf<Lyrics?>(null) }
+    var lines by remember(trackId) { mutableStateOf<List<Pair<Double, String>>>(emptyList()) }
+    var loading by remember(trackId) { mutableStateOf(true) }
     LaunchedEffect(trackId) {
         loading = true
-        lyrics = runCatching { App.api.lyrics(trackId) }.getOrNull()
+        lyrics = try {
+            App.api.lyrics(trackId)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        }
         lines = parseLrc(lyrics?.syncedLyrics ?: "")
         loading = false
     }
@@ -72,13 +85,19 @@ fun LyricsPane(trackId: Int) {
             lines.isNotEmpty() -> {
                 val pos = player.clock.position
                 val active = lines.indexOfLast { it.first <= pos + 0.3 }
+                val requesters = remember(lines) { List(lines.size) { BringIntoViewRequester() } }
+                LaunchedEffect(active, follow) {
+                    if (follow && active >= 0) requesters[active].bringIntoView()
+                }
                 lines.forEachIndexed { i, (time, text) ->
+                    val emphasis by animateFloatAsState(if (i == active) 1f else 0f, label = "Активная строка")
                     Text(
                         text.ifEmpty { "♪" },
-                        Modifier.clickable { player.seek(time) },
-                        color = if (i == active) Color.White else Color.White.copy(alpha = 0.6f),
+                        Modifier.bringIntoViewRequester(requesters[i]).clickable { player.seek(time) }
+                            .graphicsLayer { scaleX = 1f + 0.025f * emphasis; scaleY = scaleX },
+                        color = Color.White.copy(alpha = 0.62f + 0.38f * emphasis),
                         fontSize = 20.sp,
-                        fontWeight = if (i == active) FontWeight.Bold else FontWeight.Normal,
+                        fontWeight = FontWeight.SemiBold,
                     )
                 }
             }

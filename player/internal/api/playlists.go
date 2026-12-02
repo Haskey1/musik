@@ -357,7 +357,7 @@ func (s *Server) handlePlaylistRadio(w http.ResponseWriter, r *http.Request) {
 	if len(ids) > 0 {
 		seed = &ids[0]
 	}
-	sess := s.Play.Start("radio", seed, nil)
+	sess := s.Play.Start("radio", seed, nil, playback.RadioStart{OtherStation: true})
 	sess.Lock()
 	defer sess.Unlock()
 	writeJSON(w, s.sessionStartResponse(sess))

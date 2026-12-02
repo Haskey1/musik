@@ -308,6 +308,10 @@ class Api(private val settings: Settings) {
         send("POST", "/api/later", body = jsonBody("track_id" to trackId))
     }
 
+    suspend fun addCensoredTrack(trackId: Int) {
+        send("POST", "/api/censored-tracks", body = jsonBody("track_id" to trackId))
+    }
+
     // MARK: Jobs
 
     suspend fun enqueueJob(kind: String): Int? = post<JobRef>("/api/jobs/$kind").let { it.id ?: it.jobId }

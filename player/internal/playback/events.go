@@ -192,7 +192,7 @@ func (e *Engine) ApplyEvent(sess *Session, ev Event) EventResult {
 				}
 				e.TasteState.UpdatePositive(vector, signed, e.Cfg.TasteAlpha, daypart, &sess.TasteState)
 				finishedVector = slices.Clone(vector)
-			} else if outcome == "early_skip" {
+			} else if outcome == "early_skip" && !sess.PersonalRadio() {
 				e.TasteState.AddEarlySkip(&sess.TasteState, vector, 1-ratio)
 				signed = 0
 			} else {
@@ -203,7 +203,9 @@ func (e *Engine) ApplyEvent(sess *Session, ev Event) EventResult {
 		if outcome == "early_skip" {
 			_ = e.Store.BumpRecStats(ev.TrackID, 0, 1, 0)
 			e.Idx.BumpSkipEarlyLocal(ev.TrackID)
-			e.noteClusterSkip(sess, ev.TrackID)
+			if !sess.PersonalRadio() {
+				e.noteClusterSkip(sess, ev.TrackID)
+			}
 		}
 		if outcome == "finished" {
 			_ = e.Store.BumpRecStats(ev.TrackID, 0, 0, 1)
@@ -220,6 +222,11 @@ func (e *Engine) ApplyEvent(sess *Session, ev Event) EventResult {
 		e.ExcludeTrack(sess, ev.TrackID)
 		if len(sess.DailyIDs) == 0 {
 			e.dropFromQueue(sess, ev.TrackID)
+		}
+		if sess.PersonalRadio() && ev.TrackID == sess.Current {
+			if reason := e.personalRadioEnd(sess, ev, outcome); reason != "" {
+				e.RefreshQueue(sess, ev.TrackID, reason)
+			}
 		}
 		nextID := e.Advance(sess)
 		if len(finishedVector) > 0 {

@@ -3,19 +3,18 @@ package app.musik.android.ui.screens
 import android.animation.ValueAnimator
 import android.content.Intent
 import android.media.AudioAttributes
-import android.media.MediaDataSource
 import android.media.MediaPlayer
 import android.util.Base64
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.ExperimentalSharedTransitionApi
+import androidx.compose.animation.SharedTransitionLayout
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.core.*
-import androidx.compose.foundation.Canvas
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.foundation.Image
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.draw.rotate
-import kotlin.math.sin
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
@@ -60,9 +59,17 @@ import app.musik.android.data.ArtistCount
 import app.musik.android.data.jsonBody
 import app.musik.android.ui.App
 import app.musik.android.ui.Artwork
+import app.musik.android.ui.ArtistCutouts
 import app.musik.android.ui.MusikColors
+import app.musik.android.ui.MusicMist
+import app.musik.android.ui.CoverColor
 import app.musik.android.ui.displayStyle
+import app.musik.android.playback.AudioLight
+import app.musik.android.playback.RecapClipSource
+import app.musik.android.playback.RecapLightEnvelope
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.delay
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
@@ -73,7 +80,7 @@ import kotlin.math.abs
 internal data class RecapAvailability(val available: Boolean, val year: Int)
 
 @Serializable
-private data class RecapTrack(
+internal data class RecapTrack(
     @SerialName("track_id") val id: Int,
     val title: String,
     val artist: String,
@@ -81,7 +88,7 @@ private data class RecapTrack(
 )
 
 @Serializable
-private data class RecapStats(
+internal data class RecapStats(
     @SerialName("listened_seconds") val seconds: Double,
     val plays: Int,
     val tracks: List<RecapTrack>,
@@ -89,33 +96,78 @@ private data class RecapStats(
 )
 
 @Serializable
-private data class RecapPayload(
+internal data class RecapPayload(
     val year: Int,
     val stats: RecapStats,
     @SerialName("artist_track") val artistTrack: RecapTrack? = null,
-)
+) {
+    val chart get() = stats.tracks.withIndex().filter { it.value.valid }
+    val artists get() = stats.artists.withIndex().filter { it.value.count > 0 && it.value.artist.isNotBlank() }
+    val topTrack get() = stats.tracks.firstOrNull()?.takeIf { it.valid }
+    val topArtist get() = stats.artists.firstOrNull()?.takeIf {
+        it.count > 0 && it.artist.isNotBlank() && artistTrack?.valid == true && artistTrack.artist == it.artist
+    }
+    val repeatTrack get() = chart.firstOrNull { (_, track) ->
+        track.count > 1 && stats.artists.any { it.artist == track.artist && it.count == track.count }
+    }?.value
+
+    fun soundtrack(page: RecapPage) = when (page) {
+        RecapPage.Intro, RecapPage.Finish -> null
+        RecapPage.Time -> chart.lastOrNull()?.value
+        RecapPage.Track -> topTrack
+        RecapPage.Tracks -> chart.getOrNull(1)?.value
+        RecapPage.Artist -> artistTrack
+        RecapPage.Artists -> if (topArtist != null) artistTrack else chart.firstOrNull {
+            it.value.artist == artists.firstOrNull()?.value?.artist
+        }?.value
+        RecapPage.Repeat -> repeatTrack
+    }
+
+    fun pages() = RecapPage.entries.filter { page ->
+        when (page) {
+            RecapPage.Intro, RecapPage.Finish -> true
+            RecapPage.Time -> stats.seconds >= 1
+            RecapPage.Track -> topTrack != null
+            RecapPage.Tracks -> chart.size > 1
+            RecapPage.Artist -> topArtist != null
+            RecapPage.Artists -> artists.size > 1
+            RecapPage.Repeat -> repeatTrack != null
+        }
+    }
+}
+
+private val RecapTrack.valid get() = id > 0 && title.isNotBlank() && artist.isNotBlank() && count > 0
 
 @Serializable
 private data class RecapClip(val audio: String)
 
-private enum class RecapPage(val tint: Color) {
+internal enum class RecapPage(val tint: Color) {
     Intro(Color(0xFFF1772D)),
     Time(Color(0xFFBA4930)),
     Track(Color(0xFFF0453A)),
     Tracks(Color(0xFF6744B6)),
     Artist(Color(0xFF9C3271)),
     Artists(Color(0xFF973866)),
+    Repeat(Color(0xFFCB6847)),
     Finish(Color(0xFFF1772D)),
 }
 
 private val recapCream = Color(0xFFF6E9DC)
 
 @Composable
-internal fun YearRecapBanner(year: Int, onOpen: () -> Unit) {
+internal fun YearRecapBanner(year: Int, animate: Boolean, onOpen: () -> Unit) {
+    val context = LocalContext.current
+    val trackId = App.player.current?.id
+    val coverColor by produceState<Color?>(null, trackId) {
+        value = trackId?.let { CoverColor.forTrack(context, it) }
+    }
+    val tint by animateColorAsState(coverColor ?: MusikColors.accentBright, tween(650), label = "Цвет баннера")
     Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp))
             .background(Brush.horizontalGradient(listOf(Color(0xFF49251C), Color(0xFF9C441E), MusikColors.accent)))
             .clickable(onClick = onOpen)) {
-        RecapSilk(Modifier.matchParentSize(), MusikColors.accentBright)
+        MusicMist(Modifier.matchParentSize(), tint, animate) {
+            if (App.player.isPlaying) App.player.audioLight() else AudioLight()
+        }
         Row(Modifier.fillMaxWidth().padding(19.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -128,6 +180,7 @@ internal fun YearRecapBanner(year: Int, onOpen: () -> Unit) {
     }
 }
 
+@OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
 internal fun YearRecapScreen(onClose: () -> Unit) {
     val player = App.player
@@ -135,6 +188,7 @@ internal fun YearRecapScreen(onClose: () -> Unit) {
     val context = LocalContext.current
     val sound = remember { RecapSound() }
     val clips = remember { mutableMapOf<Int, ByteArray>() }
+    val envelopes = remember { mutableMapOf<Int, RecapLightEnvelope>() }
     val restoreMusic = remember { mutableStateOf(false) }
     var active by remember { mutableStateOf(lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) }
     var recap by remember { mutableStateOf<RecapPayload?>(null) }
@@ -148,26 +202,22 @@ internal fun YearRecapScreen(onClose: () -> Unit) {
     var muted by remember { mutableStateOf(false) }
     var ready by remember { mutableStateOf(false) }
     val pages = remember(recap) {
-        val data = recap ?: return@remember emptyList()
-        if (data.stats.tracks.isEmpty()) listOf(RecapPage.Intro, RecapPage.Time, RecapPage.Finish)
-        else RecapPage.entries.filter { when (it) {
-            RecapPage.Artist -> data.artistTrack != null
-            RecapPage.Artists -> data.stats.artists.size > 1
-            RecapPage.Tracks -> data.stats.tracks.size > 1
-            else -> true
-        } }
+        recap?.pages().orEmpty()
     }
     val page = pages.getOrNull(index) ?: RecapPage.Intro
-    val backingTrack = when (page) {
-        RecapPage.Artist, RecapPage.Artists -> recap?.artistTrack ?: recap?.stats?.tracks?.firstOrNull()
-        RecapPage.Tracks -> recap?.stats?.tracks?.getOrNull(1)
-        RecapPage.Time -> recap?.stats?.tracks?.lastOrNull()
-        else -> recap?.stats?.tracks?.firstOrNull()
+    val backingTrack = recap?.soundtrack(page)
+    val visualTrack = if (page == RecapPage.Tracks && recap?.topTrack != null) recap?.topTrack else backingTrack
+    val coverTint by produceState<Color?>(null, visualTrack?.id) {
+        value = visualTrack?.let { CoverColor.forTrack(context, it.id) }
     }
     val running = page != RecapPage.Intro && page != RecapPage.Finish
     val enabled = active && running && !paused && !holding
     val playSound by rememberUpdatedState(enabled)
-    val tint by animateColorAsState(page.tint, tween(430), label = "Фон итогов")
+    val tint by animateColorAsState(coverTint ?: page.tint, tween(430), label = "Фон итогов")
+    val clipLight: () -> AudioLight = {
+        if (muted || !ready || !enabled) AudioLight()
+        else backingTrack?.let { envelopes[it.id]?.at(sound.positionMillis()) } ?: AudioLight()
+    }
 
     fun select(target: Int) {
         if (target in pages.indices && target != index) {
@@ -213,6 +263,15 @@ internal fun YearRecapScreen(onClose: () -> Unit) {
                 ready = true
                 sound.setPlaying(playSound)
             }
+            if (track.id !in envelopes) {
+                try {
+                    envelopes[track.id] = withContext(Dispatchers.Default) { RecapLightEnvelope.decode(bytes) }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    // The slide can play on devices that do not expose PCM for this decoder.
+                }
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
@@ -237,7 +296,7 @@ internal fun YearRecapScreen(onClose: () -> Unit) {
         CompositionLocalProvider(LocalContentColor provides recapCream) {
             Box(Modifier.fillMaxSize().background(MusikColors.background)
                 .background(Brush.verticalGradient(listOf(tint.copy(alpha = 0.58f), Color.Transparent, tint.copy(alpha = 0.2f))))) {
-                RecapSilk(Modifier.matchParentSize(), tint)
+                MusicMist(Modifier.matchParentSize(), tint, active && !holding && !paused, clipLight)
                 Column(Modifier.fillMaxSize().safeDrawingPadding().padding(horizontal = 20.dp, vertical = 10.dp)) {
                     if (pages.isNotEmpty()) {
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
@@ -306,6 +365,7 @@ internal fun YearRecapScreen(onClose: () -> Unit) {
                             },
                         ) {
                             val artworkSize = minOf(maxHeight * 0.46f, maxWidth, 285.dp)
+                            SharedTransitionLayout(Modifier.fillMaxSize()) {
                             AnimatedContent(
                                 targetState = index,
                                 modifier = Modifier.fillMaxSize().graphicsLayer { translationX = drag * 0.8f },
@@ -316,24 +376,37 @@ internal fun YearRecapScreen(onClose: () -> Unit) {
                                 },
                                 label = "Слайды итогов",
                             ) { visibleIndex ->
+                                val visiblePage = pages[visibleIndex]
+                                val featuredCover = if (visiblePage == RecapPage.Track || visiblePage == RecapPage.Tracks) {
+                                    Modifier.sharedElement(
+                                        rememberSharedContentState("recap-featured-${data.topTrack?.id}"),
+                                        animatedVisibilityScope = this@AnimatedContent,
+                                    )
+                                } else Modifier
                                 RecapContent(data, pages[visibleIndex], artworkSize,
+                                    featuredCover = featuredCover,
+                                    playing = enabled && visibleIndex == index,
+                                    tint = tint,
+                                    light = clipLight,
                                     onStart = { select(1) },
                                     onReplay = { select(0) },
                                     onPlaylist = {
                                         restoreMusic.value = false
                                         sound.close()
-                                        player.play(jsonBody("track_ids" to data.stats.tracks.map { it.id }, "name" to "Твой ${data.year}"))
+                                        player.play(jsonBody("track_ids" to data.chart.map { it.value.id }, "name" to "Твой ${data.year}"))
                                         onClose()
                                     },
                                     onShare = {
-                                        val track = data.stats.tracks.first()
-                                        val text = "Мой ${data.year} в musik · ${number((data.stats.seconds / 60).toInt())} мин музыки · ${track.title} — ${track.artist}"
+                                        val track = data.topTrack
+                                        val text = "Мой ${data.year} в musik · ${number((data.stats.seconds / 60).toInt())} мин музыки" +
+                                            (track?.let { " · ${it.title} — ${it.artist}" } ?: "")
                                         context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply {
                                             type = "text/plain"
                                             putExtra(Intent.EXTRA_TEXT, text)
                                         }, null))
                                     },
                                 )
+                            }
                             }
                         }
                     }
@@ -362,32 +435,39 @@ private fun RecapContent(
     recap: RecapPayload,
     page: RecapPage,
     artworkSize: androidx.compose.ui.unit.Dp,
+    featuredCover: Modifier,
+    playing: Boolean,
+    tint: Color,
+    light: () -> AudioLight,
     onStart: () -> Unit,
     onReplay: () -> Unit,
     onPlaylist: () -> Unit,
     onShare: () -> Unit,
 ) {
-    val track = recap.stats.tracks.firstOrNull()
-    val artist = recap.stats.artists.firstOrNull()
+    val track = recap.topTrack
+    val artist = recap.topArtist
+    val chart = recap.chart.map { it.value }
     Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterVertically)) {
         when (page) {
             RecapPage.Intro -> {
-                CoverFan(recap.stats.tracks, artworkSize)
+                CoverFan(chart, artworkSize)
                 Text("Твой\n${recap.year}", style = displayStyle(76))
                 Text("У каждого года есть своё звучание", style = MaterialTheme.typography.titleLarge)
                 RecapButton("Начать →", onStart)
             }
             RecapPage.Time -> {
-                CoverFan(recap.stats.tracks, artworkSize)
+                CoverFan(chart, artworkSize)
                 Text("Музыка была рядом", style = displayStyle(28))
-                Text(number((recap.stats.seconds / 60).toInt()), style = displayStyle(63), maxLines = 1)
+                val minutes = remember(recap.stats.seconds) { Animatable(0f) }
+                LaunchedEffect(minutes) { minutes.animateTo((recap.stats.seconds / 60).toFloat(), tween(950)) }
+                Text(number(minutes.value.toInt()), style = displayStyle(63), maxLines = 1)
                 Text("минут с музыкой", style = MaterialTheme.typography.titleLarge)
                 if (recap.stats.seconds >= 3600) Text("Если включить всё подряд — ${(recap.stats.seconds / 3600).toInt()} ч ${(recap.stats.seconds / 60).toInt() % 60} мин")
                 Text("Прослушиваний за год · ${number(recap.stats.plays)}")
             }
             RecapPage.Track -> if (track != null) {
                 Text("Твой трек года", style = displayStyle(28))
-                Artwork(track.id, Modifier.size(artworkSize), 640, track.title, RoundedCornerShape(22.dp))
+                RecapCover(track, featuredCover, artworkSize, tint, playing, light)
                 Text(track.title, style = displayStyle(30), maxLines = 2)
                 Text(track.artist, color = MusikColors.muted, maxLines = 1)
                 Text("Прослушиваний · ${number(track.count)}")
@@ -395,17 +475,32 @@ private fun RecapContent(
             RecapPage.Artist -> if (artist != null) {
                 Text("Твой артист года", style = displayStyle(28))
                 Text(artist.artist, style = displayStyle(42), maxLines = 2)
-                Artwork(recap.artistTrack?.id, Modifier.size(artworkSize), 640, artist.artist, RoundedCornerShape(22.dp),
-                    photo = App.state.photos.url(App.api, artist.artist, 640))
+                val url = App.state.photos.fullUrl(App.api, artist.artist)
+                val context = LocalContext.current.applicationContext
+                val cutout by produceState<androidx.compose.ui.graphics.ImageBitmap?>(null, url) {
+                    value = url?.let { ArtistCutouts.load(context, it)?.asImageBitmap() }
+                }
+                Box(Modifier.size(artworkSize)) {
+                    MusicMist(Modifier.matchParentSize(), tint, playing, light)
+                    val portrait = cutout
+                    if (portrait != null) {
+                        Image(portrait, contentDescription = artist.artist, contentScale = ContentScale.Fit,
+                            modifier = Modifier.fillMaxSize())
+                    } else {
+                        Artwork(recap.artistTrack?.id, Modifier.fillMaxSize(), 640, artist.artist, RoundedCornerShape(22.dp),
+                            photo = App.state.photos.url(App.api, artist.artist, 640))
+                    }
+                }
                 Text("Прослушиваний · ${number(artist.count)}")
             }
             RecapPage.Tracks -> {
                 Text("Твой хит-парад", style = displayStyle(38))
                 Text("Песни, к которым ты возвращался чаще всего.")
-                recap.stats.tracks.take(5).forEachIndexed { i, item ->
+                recap.chart.take(5).forEach { (i, item) ->
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         Text("${i + 1}", Modifier.width(30.dp), style = displayStyle(26))
-                        Artwork(item.id, Modifier.size(minOf(55.dp, artworkSize / 5)), fallback = item.title)
+                        RecapCover(item, if (i == 0) featuredCover else Modifier,
+                            minOf(55.dp, artworkSize / 5), tint, playing && i == 0, light)
                         Column(Modifier.weight(1f)) {
                             Text(item.title, maxLines = 1, fontWeight = FontWeight.Bold)
                             Text(item.artist, maxLines = 1, style = MaterialTheme.typography.bodySmall)
@@ -417,7 +512,7 @@ private fun RecapContent(
             RecapPage.Artists -> {
                 Text("Твои люди", style = displayStyle(42))
                 Text("Эти голоса звучали у тебя чаще других.")
-                recap.stats.artists.take(3).forEachIndexed { i, item ->
+                recap.artists.take(3).forEach { (i, item) ->
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                         Text("${i + 1}", style = displayStyle(30))
                         Artwork(recap.stats.tracks.firstOrNull { it.artist == item.artist }?.id,
@@ -430,12 +525,19 @@ private fun RecapContent(
                     }
                 }
             }
+            RecapPage.Repeat -> recap.repeatTrack?.let {
+                Text("На повторе", style = displayStyle(36))
+                RecapCover(it, Modifier, artworkSize, tint, playing, light)
+                Text(it.title, style = displayStyle(30), maxLines = 2)
+                Text(it.artist)
+                Text("Прослушиваний · ${number(it.count)}")
+            } ?: Unit
             RecapPage.Finish -> {
                 Text("Так звучал\nтвой ${recap.year}", style = displayStyle(44))
-                if (track != null) {
-                    CoverFan(recap.stats.tracks, artworkSize * 0.7f)
+                if (chart.isNotEmpty()) {
+                    CoverFan(chart, artworkSize * 0.7f)
                     Text("${number((recap.stats.seconds / 60).toInt())} минут вместе", fontWeight = FontWeight.Bold)
-                    Text("Трек года — ${track.title}", maxLines = 2)
+                    if (track != null) Text("Трек года — ${track.title}", maxLines = 2)
                     if (artist != null) Text("Артист года — ${artist.artist}", maxLines = 2)
                     RecapButton("Слушать плейлист года", onPlaylist)
                     OutlinedButton(onClick = onShare) { Text("Поделиться итогами", color = recapCream) }
@@ -447,34 +549,37 @@ private fun RecapContent(
 }
 
 @Composable
-private fun CoverFan(tracks: List<RecapTrack>, artworkSize: androidx.compose.ui.unit.Dp) {
-    Row(Modifier.padding(vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy((-18).dp)) {
-        tracks.take(3).forEachIndexed { i, item ->
-            Artwork(item.id, Modifier.size(minOf(120.dp, artworkSize * 0.42f)).rotate((i - 1) * 9f), fallback = item.title)
+private fun RecapCover(
+    track: RecapTrack,
+    modifier: Modifier,
+    side: androidx.compose.ui.unit.Dp,
+    tint: Color,
+    playing: Boolean,
+    light: () -> AudioLight,
+) {
+    val drift = remember { Animatable(0f) }
+    LaunchedEffect(playing) {
+        if (playing && side > 100.dp) {
+            drift.animateTo(1f, infiniteRepeatable(tween(3700, easing = FastOutSlowInEasing), RepeatMode.Reverse))
+        } else {
+            drift.animateTo(0f, tween(250))
         }
+    }
+    Box(modifier.size(side)) {
+        MusicMist(Modifier.matchParentSize().graphicsLayer { scaleX = 1.65f; scaleY = 1.65f }, tint, playing, light)
+        Artwork(track.id, Modifier.fillMaxSize().graphicsLayer {
+            rotationZ = 1.5f * drift.value
+            scaleX = 1f + 0.025f * drift.value
+            scaleY = scaleX
+        }, if (side > 100.dp) 640 else 96, track.title, RoundedCornerShape(if (side > 100.dp) 22.dp else 8.dp))
     }
 }
 
 @Composable
-private fun RecapSilk(modifier: Modifier, tint: Color) {
-    val motion = rememberInfiniteTransition(label = "Свет")
-    val phase by motion.animateFloat(0f, 6.283185f,
-        infiniteRepeatable(tween(14000, easing = LinearEasing)), label = "Шёлк")
-    Canvas(modifier) {
-        val w = size.width
-        val h = size.height
-        val light = Brush.linearGradient(listOf(tint.copy(alpha = .18f), Color(0xAAFFAB54),
-            Color(0x66FF7299), tint), Offset.Zero, Offset(w, h))
-        repeat(32) { i ->
-            val u = i / 31f
-            val wave = sin(phase + 2f * u)
-            val ribbon = Path().apply {
-                moveTo(-.15f * w, h * (.17f + .21f * u))
-                cubicTo(w * (.95f + wave * .22f), -h * (.18f + .35f * u),
-                    w * (.22f + wave * .24f), h * (1.08f - .27f * u),
-                    1.15f * w, h * (.56f + .28f * u))
-            }
-            drawPath(ribbon, light, style = Stroke((if (i % 8 == 0) 2.2.dp else .85.dp).toPx()))
+private fun CoverFan(tracks: List<RecapTrack>, artworkSize: androidx.compose.ui.unit.Dp) {
+    Row(Modifier.padding(vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy((-18).dp)) {
+        tracks.take(3).forEachIndexed { i, item ->
+            Artwork(item.id, Modifier.size(minOf(120.dp, artworkSize * 0.42f)).rotate((i - 1) * 9f), fallback = item.title)
         }
     }
 }
@@ -509,6 +614,8 @@ private class RecapSound {
         return if (completed) 1f else (media.currentPosition.toFloat() / media.duration).coerceIn(0f, 1f)
     }
 
+    fun positionMillis(): Int = if (prepared) current?.currentPosition ?: 0 else 0
+
     fun prepare(bytes: ByteArray, position: () -> Float, onReady: () -> Unit) {
         val next = MediaPlayer()
         current = next
@@ -517,16 +624,7 @@ private class RecapSound {
         try {
             next.setAudioAttributes(AudioAttributes.Builder()
                 .setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build())
-            next.setDataSource(object : MediaDataSource() {
-                override fun getSize(): Long = bytes.size.toLong()
-                override fun close() = Unit
-                override fun readAt(position: Long, buffer: ByteArray, offset: Int, size: Int): Int {
-                    if (position >= bytes.size) return -1
-                    val count = minOf(size, bytes.size - position.toInt())
-                    bytes.copyInto(buffer, offset, position.toInt(), position.toInt() + count)
-                    return count
-                }
-            })
+            next.setDataSource(RecapClipSource(bytes))
             next.setOnPreparedListener {
                 if (current == next) {
                     if (position() > 0) next.seekTo((position() * next.duration).toInt())

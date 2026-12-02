@@ -309,6 +309,13 @@ func (e *Engine) RefreshQueue(sess *Session, currentID int64, reason string) {
 	if size < 1 {
 		size = 6
 	}
+	if sess.PersonalRadio() && sess.Personal.Remaining > 0 {
+		limit := sess.Personal.Remaining - 1
+		if reason == "skip_direction" {
+			limit++
+		}
+		size = min(size, limit)
+	}
 	dp := db.DayPart(time.Now().Hour())
 	prefs := e.radioPrefs()
 	decision := queue.DecideExplore(queue.ExploreInput{
@@ -318,22 +325,38 @@ func (e *Engine) RefreshQueue(sess *Session, currentID int64, reason string) {
 	})
 	model := e.Ranker
 	tasteVec := e.tasteForQueue(sess)
-	built := e.Builder.BuildCore(queue.CoreOpts{
+	eval := e.sessionRules(sess)
+	opts := queue.CoreOpts{
 		CurrentID: currentID, Taste: tasteVec,
 		Session: sess.TasteState.Positive.Vector, Daypart: e.daypartVector(dp),
 		Centroids: e.centroidsForQueue(sess, tasteVec), Contexts: e.contextBlends(sess.ActiveContextIDs),
-		Exclude: sess.Exclude, Rules: e.sessionRules(sess),
+		Exclude: sess.Exclude, Rules: eval,
 		Transitions: e.transitionsFrom(currentID),
 		Profile:     queue.TransitionProfile(sess.TransitionProfile),
 		Size:        size, Model: &model,
 		Negative: func(vector []float32) float64 {
-			return e.TasteState.NegativePenalty(vector, &sess.TasteState)
+			penalty := e.TasteState.NegativePenalty(vector, &sess.TasteState)
+			if sess.PersonalRadio() && sess.Personal.Remaining > 0 {
+				penalty += float64(max(0, maxSimilarity(vector, sess.Personal.Avoid)-radioInterestFit))
+			}
+			return penalty
 		},
 		DaypartName: dp, ContextIDs: sess.ActiveContextIDs,
 		Discover: e.Discovering(), Allocation: &decision,
 		MoodPreset:        sess.MoodPreset,
 		LearnedTransition: e.learnedTransition(),
-	})
+	}
+	var built []queue.Item
+	if size > 0 {
+		if preferred := e.directionExclusions(sess, eval); preferred != nil {
+			opts.Exclude = preferred
+			built = e.Builder.BuildCore(opts)
+		}
+		if len(built) == 0 {
+			opts.Exclude = sess.Exclude
+			built = e.Builder.BuildCore(opts)
+		}
+	}
 	if reason != "" && sess.Mode != "share" {
 		requestID := db.NewID()
 		previousByTrack := make(map[int64]queue.Item, len(previous))
@@ -408,6 +431,12 @@ func (e *Engine) createCurrentImpression(sess *Session, source, reason string) {
 		item.Path, item.Duration, item.ClusterID = meta.Path, meta.Duration, meta.ClusterID
 	}
 	item.FeaturesJSON = `{"schema_version":1,"start":true}`
+	if reason == "radio_start" && sess.Mode == "radio" {
+		item.FeaturesJSON = `{"schema_version":1,"start":true,"personal_radio":false}`
+		if sess.PersonalRadio() {
+			item.FeaturesJSON = `{"schema_version":1,"start":true,"personal_radio":true}`
+		}
+	}
 	err := e.Store.CreateRecommendationRequest(db.RecommendationRequest{
 		RequestID: item.RequestID, SessionID: sess.ID, Reason: reason,
 		PolicyVersion: "queue-core-v1", ModelVersion: e.Ranker.ModelVersion,
@@ -497,7 +526,8 @@ func (e *Engine) Advance(sess *Session) int64 {
 		if sess.CurrentItem.TrackID != nextID {
 			e.createCurrentImpression(sess, "refill", "refill")
 		}
-		if len(sess.Queue) < e.Cfg.QueueSize/2 {
+		if len(sess.Queue) < e.Cfg.QueueSize/2 ||
+			(len(sess.Queue) == 0 && sess.PersonalRadio() && sess.Personal.Remaining > 0) {
 			e.RefreshQueue(sess, nextID, "refill")
 		} else {
 			sess.UpdatedAt = time.Now()

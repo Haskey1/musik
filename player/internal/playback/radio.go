@@ -43,12 +43,13 @@ type RadioAnchor struct {
 // Session, when set, retunes that radio session instead of opening a new one.
 // Station "forgotten" anchors on tracks with high finishes and an old last finish.
 type RadioStart struct {
-	Artist    string
-	Album     string
-	Proximity string
-	Session   *Session
-	Station   string
-	Mood      string
+	Artist       string
+	Album        string
+	Proximity    string
+	Session      *Session
+	Station      string
+	Mood         string
+	OtherStation bool
 }
 
 // StationName is the player label: "радио от: …" while the anchor is held,

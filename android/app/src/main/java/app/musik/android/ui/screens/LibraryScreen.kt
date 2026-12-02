@@ -320,18 +320,25 @@ private fun SectionTitle(text: String) {
 
 /** Search from the home screen: the same «Все» search as in the library, with a back arrow. */
 @Composable
-fun SearchScreen() {
+fun SearchScreen(savedOnly: Boolean = false) {
     val model = LibraryModel.shared
     val nav = LocalNavigator.current
     var segment by rememberSaveable { mutableStateOf(0) }
     var query by rememberSaveable { mutableStateOf("") }
-    LaunchedEffect(model) { model.load() }
+    LaunchedEffect(model, savedOnly) { if (!savedOnly) model.load() }
     val scope = rememberCoroutineScope()
     val requester = remember { androidx.compose.ui.focus.FocusRequester() }
     LaunchedEffect(Unit) { runCatching { requester.requestFocus() } }
 
     val q = query.trim()
-    val results by rememberCatalogResults(model.index, q)
+    val results by rememberCatalogResults(model.index, if (savedOnly) "" else q)
+    val saved = if (savedOnly) App.offline.savedTracks else emptyList()
+    val savedMatches = remember(saved, q) {
+        if (q.isEmpty()) emptyList() else saved.map { it.track }.filter {
+            app.musik.android.data.SearchMatcher.track(q, it)
+        }
+    }
+    val focus = androidx.compose.ui.platform.LocalFocusManager.current
 
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 24.dp)) {
         item {
@@ -347,7 +354,7 @@ fun SearchScreen() {
                     value = query,
                     onValueChange = { query = it; segment = 0 },
                     modifier = Modifier.weight(1f).focusRequester(requester),
-                    placeholder = { Text("Артисты, альбомы, треки", color = MusikColors.muted) },
+                    placeholder = { Text(if (savedOnly) "Сохранённые треки" else "Артисты, альбомы, треки", color = MusikColors.muted) },
                     leadingIcon = { Icon(Icons.Filled.Search, null, tint = MusikColors.muted) },
                     trailingIcon = {
                         if (query.isNotEmpty()) IconButton(onClick = { query = "" }) { Icon(Icons.Filled.Clear, "Очистить") }
@@ -363,6 +370,19 @@ fun SearchScreen() {
                     ),
                 )
             }
+        }
+        if (savedOnly) {
+            when {
+                q.isEmpty() -> item { EmptyHint("Ищи по сохранённым трекам") }
+                savedMatches.isEmpty() -> item { EmptyHint("Ничего не найдено") }
+                else -> itemsIndexed(savedMatches, key = { _, track -> track.id }) { index, track ->
+                    TrackRow(track, unlikable = true) {
+                        focus.clearFocus()
+                        App.player.playOffline(savedMatches, index)
+                    }
+                }
+            }
+            return@LazyColumn
         }
         if (!model.loaded && model.loading) {
             item { Box(Modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator(color = MusikColors.accent) } }

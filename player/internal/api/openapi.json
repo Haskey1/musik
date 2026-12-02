@@ -30,6 +30,15 @@
       }
     },
     "schemas": {
+      "RadioPlaybackHint": {
+        "type": "object",
+        "properties": {
+          "personal_radio": {
+            "type": "boolean",
+            "description": "The session is ordinary personal radio. Use the event response for the next track after a skip."
+          }
+        }
+      },
       "Error": {
         "type": "object",
         "properties": {
@@ -906,7 +915,14 @@
         },
         "responses": {
           "200": {
-            "description": "session + current + queue"
+            "description": "Session, current track, queue and boolean personal_radio for ordinary personal radio",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RadioPlaybackHint"
+                }
+              }
+            }
           },
           "409": {
             "description": "forgotten station has no tracks yet"
@@ -939,7 +955,14 @@
         },
         "responses": {
           "200": {
-            "description": "ok / next"
+            "description": "Event result, with next, queue and boolean personal_radio on radio track closure",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RadioPlaybackHint"
+                }
+              }
+            }
           },
           "409": {
             "description": "Legacy fallback matched more than one pending impression",
@@ -1439,7 +1462,14 @@
         "summary": "Current playback state",
         "responses": {
           "200": {
-            "description": "Current track and queue"
+            "description": "Current track and queue, with boolean personal_radio for radio sessions",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RadioPlaybackHint"
+                }
+              }
+            }
           }
         }
       }

@@ -37,6 +37,8 @@ type Session struct {
 	MoodPreset        string
 	Anchor            RadioAnchor
 	Chapter           TasteChapter
+	Personal          personalRadioState
+	OtherRadioStation bool
 	// ephemeral sessions belong to one share listener. They stay in memory
 	// for that connection and are not part of the owner's session limit.
 	ephemeral bool
@@ -98,9 +100,11 @@ func (e *Engine) Get(id string) *Session {
 // so a restarted session still holds the station. Older rows have no anchor.
 type persistedSessionTaste struct {
 	taste.SessionState
-	Anchor     RadioAnchor  `json:"radio_anchor,omitempty"`
-	Chapter    TasteChapter `json:"taste_chapter,omitempty"`
-	MoodPreset string       `json:"mood_preset,omitempty"`
+	Anchor            RadioAnchor        `json:"radio_anchor,omitempty"`
+	Chapter           TasteChapter       `json:"taste_chapter,omitempty"`
+	MoodPreset        string             `json:"mood_preset,omitempty"`
+	Personal          personalRadioState `json:"personal_radio,omitempty"`
+	OtherRadioStation bool               `json:"other_radio_station,omitempty"`
 }
 
 func hydrate(row db.PlaySessionRow) *Session {
@@ -131,6 +135,8 @@ func hydrate(row db.PlaySessionRow) *Session {
 			sess.Anchor = stored.Anchor
 			sess.Chapter = stored.Chapter
 			sess.MoodPreset = stored.MoodPreset
+			sess.Personal = stored.Personal
+			sess.OtherRadioStation = stored.OtherRadioStation
 		}
 	}
 	if row.ExcludeJSON != "" {
@@ -181,12 +187,15 @@ func (e *Engine) persistLocked(sess *Session) {
 	anchor := sess.Anchor
 	chapter := sess.Chapter
 	moodPreset := sess.MoodPreset
+	personal := sess.Personal
+	otherRadioStation := sess.OtherRadioStation
 	updatedAt := time.Now().UTC().Format(time.RFC3339Nano)
 	e.enqueue(func() {
 		qj, _ := json.Marshal(queueItems)
 		cij, _ := json.Marshal(currentItem)
 		tsj, _ := json.Marshal(persistedSessionTaste{
 			SessionState: tasteState, Anchor: anchor, Chapter: chapter, MoodPreset: moodPreset,
+			Personal: personal, OtherRadioStation: otherRadioStation,
 		})
 		ej, _ := json.Marshal(exclude)
 		rj, _ := json.Marshal(rated)

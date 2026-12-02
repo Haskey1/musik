@@ -176,7 +176,7 @@ class HomeModel {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun HomeScreen() {
+fun HomeScreen(animate: Boolean) {
     val model = HomeModel.shared
     val state = App.state
     val player = App.player
@@ -260,9 +260,9 @@ fun HomeScreen() {
                         }
                     }
                     recapAvailability?.takeIf { it.available }?.let {
-                        YearRecapBanner(it.year) { showRecap = true }
+                        YearRecapBanner(it.year, animate && !showRecap) { showRecap = true }
                     }
-                    RadioCard(model)
+                    RadioCard(model, animate && !showRecap)
                 }
             }
             if (!model.loaded) {
@@ -352,7 +352,7 @@ fun HomeScreen() {
  */
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
-private fun RadioCard(model: HomeModel) {
+private fun RadioCard(model: HomeModel, animate: Boolean) {
     val player = App.player
     val photos = App.state.photos
     val radioOn = player.current != null && !player.fixed && !player.offlineMode
@@ -364,7 +364,7 @@ private fun RadioCard(model: HomeModel) {
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Box(Modifier.fillMaxWidth().height(390.dp).shadow(18.dp, RoundedCornerShape(30.dp)).clip(RoundedCornerShape(30.dp))
             .border(1.dp, Color.White.copy(alpha = 0.1f), RoundedCornerShape(30.dp))) {
-            RadioArtistBackdrop(heroArtist, fallbackTrack)
+            RadioArtistBackdrop(heroArtist, fallbackTrack, animate)
             Column(Modifier.fillMaxSize().padding(22.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text("НАСТРОЙСЯ НА СВОЁ", color = MusikColors.accentBright, fontSize = 12.sp, fontWeight = FontWeight.Bold, letterSpacing = 2.sp)
                 Text("Твой день.\nТвоя музыка.", style = displayStyle(24))

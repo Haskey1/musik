@@ -154,6 +154,7 @@ func (e *Engine) Jump(sess *Session, index *int, trackID int64) error {
 	if trackID == 0 || pos < 0 {
 		return ErrTrackNotInQueue
 	}
+	sess.Personal.LastEarlySkip = 0
 	item := sess.Queue[pos]
 	if item.TrackID != sess.Current {
 		e.rememberBack(sess)
@@ -225,6 +226,7 @@ func (e *Engine) Back(sess *Session) error {
 	if len(sess.BackStack) == 0 {
 		return ErrNoPrevious
 	}
+	sess.Personal.LastEarlySkip = 0
 	prev := sess.BackStack[len(sess.BackStack)-1]
 	sess.BackStack = sess.BackStack[:len(sess.BackStack)-1]
 	cur := sess.CurrentItem
@@ -284,8 +286,17 @@ func (e *Engine) Start(mode string, seed *int64, contextIDs []string, radio ...R
 		}
 		e.SeedRadioExclude(sess)
 		e.attachAnchor(sess, seed, opt)
+		sess.OtherRadioStation = seed != nil || opt.Artist != "" || opt.Album != "" ||
+			opt.Station != "" || opt.OtherStation
 	}
-	startID := e.pickAllowedStart(sess, seed)
+	var startID int64
+	if sess.PersonalRadio() {
+		e.excludeRuleTargets(sess)
+		startID = e.pickPersonalRadioOpening(sess)
+	}
+	if startID == 0 {
+		startID = e.pickAllowedStart(sess, seed)
+	}
 	if mode == "radio" && (sess.Anchor.Kind == "artist" || sess.Anchor.Kind == "album" || sess.Anchor.Kind == "forgotten") {
 		startID = e.pickAnchoredStart(sess, seed)
 	}

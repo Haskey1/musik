@@ -58,6 +58,7 @@ struct PlayPayload: Decodable {
     var tracks: [Track]?
     var fixed: Bool?
     var maturity: String?
+    var personalRadio: Bool?
 }
 
 /// A radio rule: hide (block) or play less often (downrank) a track or an artist.
@@ -87,6 +88,7 @@ struct EventResult: Decodable {
     var fixed: Bool?
     var rating: String?
     var ignored: Bool?
+    var personalRadio: Bool?
 }
 
 struct Mix: Decodable, Identifiable, Hashable {

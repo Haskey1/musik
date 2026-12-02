@@ -177,7 +177,7 @@ object Biquad {
  * is off (or flat) audio is copied through untouched.
  */
 @OptIn(UnstableApi::class)
-class EqualizerProcessor : BaseAudioProcessor() {
+internal class EqualizerProcessor(private val meter: AudioLightMeter? = null) : BaseAudioProcessor() {
     private var sampleRate = 44_100.0
     private var channels = 2
     private var encoding = C.ENCODING_PCM_16BIT
@@ -223,6 +223,7 @@ class EqualizerProcessor : BaseAudioProcessor() {
     override fun queueInput(inputBuffer: ByteBuffer) {
         val remaining = inputBuffer.remaining()
         if (remaining == 0) return
+        meter?.measure(inputBuffer, encoding, channels, sampleRate)
         rebuildIfNeeded()
         val out = replaceOutputBuffer(remaining)
         if (!active) {

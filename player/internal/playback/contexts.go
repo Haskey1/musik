@@ -78,6 +78,9 @@ func contextSeedBytes(idx *index.Index, seeds db.ContextSeeds) ([]byte, int) {
 
 func (e *Engine) SetSessionContexts(sess *Session, ids []string) error {
 	sess.ActiveContextIDs = append([]string(nil), ids...)
+	if len(ids) > 0 {
+		sess.Personal = personalRadioState{}
+	}
 	if err := e.Store.SetSessionContexts(sess.ID, ids); err != nil {
 		return err
 	}

@@ -63,6 +63,7 @@ data class PlayPayload(
     val tracks: List<Track>? = null,
     val fixed: Boolean? = null,
     val maturity: String? = null,
+    @SerialName("personal_radio") val personalRadio: Boolean? = null,
 )
 
 /** Response of POST /api/events. `current` is a bare id there, so it is not decoded. */
@@ -79,6 +80,7 @@ data class EventResult(
     val fixed: Boolean? = null,
     val rating: String? = null,
     val ignored: Boolean? = null,
+    @SerialName("personal_radio") val personalRadio: Boolean? = null,
 )
 
 @Serializable

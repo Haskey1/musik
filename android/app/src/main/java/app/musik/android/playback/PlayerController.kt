@@ -111,6 +111,9 @@ class PlayerController(
         private set
 
     val clock = PlaybackClock()
+    private val mainLight = AudioLightMeter()
+    private val fadeLight = AudioLightMeter()
+    internal fun audioLight(): AudioLight = if (live === exo) mainLight.snapshot() else fadeLight.snapshot()
     private var position: Double
         get() = clock.position
         set(v) { clock.position = v }
@@ -126,7 +129,7 @@ class PlayerController(
 
     private fun buildPlayer(main: Boolean): ExoPlayer {
         val sink: AudioSink = DefaultAudioSink.Builder(context)
-            .setAudioProcessors(arrayOf<AudioProcessor>(EqualizerProcessor()))
+            .setAudioProcessors(arrayOf<AudioProcessor>(EqualizerProcessor(if (main) mainLight else fadeLight)))
             .build()
         // Music only: one audio renderer whose sink carries the equalizer.
         val renderers = RenderersFactory { handler, _, audioListener, _, _ ->
@@ -327,8 +330,12 @@ class PlayerController(
         }
     }
 
+    private var personalRadio = false
+    private var startReport: Job? = null
+
     private fun apply(p: PlayPayload, autoplay: Boolean) {
         leaveOffline()
+        personalRadio = p.personalRadio == true
         p.sessionId?.let { setSession(it) }
         p.maturity?.let { maturity = it }
         val tracks = p.tracks ?: emptyList()
@@ -388,27 +395,31 @@ class PlayerController(
         skipTrack(countEarly = false, reason = "mood_shift")
     }
 
-    private fun skipTrack(countEarly: Boolean, reason: String = "skipped") {
+    private fun skipTrack(countEarly: Boolean, reason: String = "skipped", eventId: String = api.newEventId()) {
+        if (personalRadio && busy) return
         if (offlineMode) {
             offlineStep(+1)
             return
         }
         val track = current ?: return
         if (sessionId == null) return
-        if (countEarly && duration > 0 && listened / duration < 0.3) noteEarlySkip(track)
-        if (reason == "skipped" && playAheadLocally(track, "skip", reason)) return
+        if (!personalRadio && countEarly && duration > 0 && listened / duration < 0.3) noteEarlySkip(track)
+        if (!personalRadio && reason == "skipped" && playAheadLocally(track, "skip", reason)) return
+        val report = if (personalRadio) startReport else null
         val req = nextRequest()
         exo.pause()
         scope.launch {
             try {
-                val res = postEvent("skip", track, reason, retry = true, timeout = EVENT_TIMEOUT)
+                report?.join()
+                if (req != requestSeq) return@launch
+                val res = postEvent("skip", track, reason, retry = true, timeout = EVENT_TIMEOUT, eventId = eventId)
                 if (req == requestSeq && res != null) advance(res)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 if (req != requestSeq) return@launch
                 if (isNetwork(e)) {
-                    enterOfflineFallback(retry = { skipTrack(countEarly = false, reason = reason) })
+                    enterOfflineFallback(retry = { skipTrack(countEarly = false, reason = reason, eventId = eventId) })
                 } else {
                     app.show(e)
                     exo.play()
@@ -458,11 +469,14 @@ class PlayerController(
             offlineStep(+1)
             return
         }
-        if (playAheadLocally(track, "track_end", "completed")) return
+        if (!personalRadio && playAheadLocally(track, "track_end", "completed")) return
+        val report = if (personalRadio) startReport else null
         val req = ++requestSeq
         position = duration
         scope.launch {
             try {
+                report?.join()
+                if (req != requestSeq) return@launch
                 val res = postEvent("track_end", track, "completed", retry = true, timeout = EVENT_TIMEOUT)
                 if (req == requestSeq && res != null) advance(res)
             } catch (e: CancellationException) {
@@ -519,6 +533,7 @@ class PlayerController(
     }
 
     private fun applyLists(res: EventResult) {
+        res.personalRadio?.let { personalRadio = it }
         res.sessionId?.let { setSession(it) }
         res.maturity?.let { maturity = it }
         res.name.nonEmpty?.let { listName = it }
@@ -697,7 +712,8 @@ class PlayerController(
     private fun sendStart(track: Track) {
         startSent = true
         if (offlineMode) return
-        scope.launch { runCatching { postEvent("track_start", track) } }
+        val timeout = if (personalRadio) EVENT_TIMEOUT else null
+        startReport = scope.launch { runCatching { postEvent("track_start", track, timeout = timeout) } }
     }
 
     private fun updatePlaying() {
@@ -935,6 +951,7 @@ class PlayerController(
         reason: String? = null,
         retry: Boolean = false,
         timeout: Long? = null,
+        eventId: String = api.newEventId(),
     ): EventResult? {
         if (offlineMode) return null
         val sid = sessionId ?: return null
@@ -942,7 +959,7 @@ class PlayerController(
         val isCurrent = t.id == current?.id
         val body = jsonBody(
             "type" to type,
-            "event_id" to api.newEventId(),
+            "event_id" to eventId,
             "track_id" to t.id,
             "session_id" to sid,
             "client_id" to settings.clientId,
@@ -1083,7 +1100,7 @@ class PlayerController(
         val req = nextRequest()
         scope.launch {
             try {
-                val payload = api.radioStart()
+                val payload = onlinePlayback()
                 if (req != requestSeq) return@launch
                 app.show("Сеть вернулась — снова онлайн-радио")
                 apply(payload, autoplay = true)
@@ -1099,6 +1116,19 @@ class PlayerController(
                 finish(req)
             }
         }
+    }
+
+    private suspend fun onlinePlayback(): PlayPayload {
+        val sid = sessionId
+        if (personalRadio && sid != null) {
+            try {
+                return api.now(sid)
+            } catch (e: ApiError) {
+                if (!e.isNotFound) throw e
+                // The server may have expired the old session while we were offline.
+            }
+        }
+        return api.radioStart()
     }
 
     /**

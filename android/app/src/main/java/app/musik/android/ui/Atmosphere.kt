@@ -3,6 +3,7 @@ package app.musik.android.ui
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.Crossfade
 import androidx.compose.foundation.Image
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.ImageBitmap
@@ -40,39 +41,49 @@ fun HazeTexture(modifier: Modifier = Modifier) {
         filterQuality = FilterQuality.High)
 }
 
-private val ambientCache = LruCache<String, ImageBitmap>(8)
+private data class AmbientCover(val image: ImageBitmap, val tint: Color?)
+private val ambientCache = LruCache<String, AmbientCover>(32)
 
 @Composable
-private fun AmbientArtwork(trackId: Int, modifier: Modifier) {
+private fun ambientCover(trackId: Int): AmbientCover? {
     val context = LocalContext.current
     val model = App.offline.artworkFile(trackId) ?: App.api.artworkUrl(trackId, 128)
-    val image by produceState<ImageBitmap?>(null, model) {
-        value = null
-        val key = model?.toString() ?: return@produceState
+    val cover by produceState<AmbientCover?>(null, model) {
+        val key = model?.toString() ?: run { value = null; return@produceState }
         ambientCache.get(key)?.let { value = it; return@produceState }
         val request = ImageRequest.Builder(context).data(model).size(128).allowHardware(false).build()
-        val result = context.imageLoader.execute(request) as? SuccessResult ?: return@produceState
-        val bitmap = withContext(Dispatchers.Default) {
-            AmbientBitmaps.blur(result.drawable.toBitmap(128, 128, Bitmap.Config.ARGB_8888)).asImageBitmap()
+        val result = context.imageLoader.execute(request) as? SuccessResult ?: run { value = null; return@produceState }
+        val prepared = withContext(Dispatchers.Default) {
+            val bitmap = result.drawable.toBitmap(64, 64, Bitmap.Config.ARGB_8888)
+            AmbientCover(AmbientBitmaps.blur(bitmap, 10).asImageBitmap(), CoverColor.dominant(bitmap))
         }
-        ambientCache.put(key, bitmap)
-        value = bitmap
+        ambientCache.put(key, prepared)
+        value = prepared
     }
-    image?.let { Image(it, contentDescription = null, modifier = modifier, contentScale = ContentScale.Crop,
-        filterQuality = FilterQuality.High) }
+    return cover
+}
+
+@Composable
+private fun AmbientArtwork(cover: AmbientCover?, modifier: Modifier) {
+    Crossfade(cover, modifier, animationSpec = tween(450), label = "Фон обложки") { artwork ->
+        artwork?.let { Image(it.image, contentDescription = null, modifier = Modifier.fillMaxSize(),
+            contentScale = ContentScale.Crop, filterQuality = FilterQuality.High) }
+    }
 }
 
 /** Blurred artwork and its dominant colour supply the same ambient light as iOS. */
 @Composable
 fun CoverBackdrop(trackId: Int) {
-    val context = LocalContext.current
-    var picked by remember { mutableStateOf<Color?>(null) }
-    LaunchedEffect(trackId) { picked = CoverColor.forTrack(context, trackId) }
-    val color by animateColorAsState(picked ?: MusikColors.surfaceHigh, tween(600), label = "ambient")
-    BoxWithConstraints(Modifier.fillMaxSize().background(MusikColors.background)) {
-        AmbientArtwork(trackId, Modifier.fillMaxSize().scale(1.45f).alpha(0.85f))
-        Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(color.copy(alpha = 0.75f), color.copy(alpha = 0.4f), Color.Transparent))))
-        HazeTexture(Modifier.fillMaxSize().alpha(0.32f))
+    val cover = ambientCover(trackId)
+    val color by animateColorAsState(cover?.tint ?: MusikColors.surfaceHigh, tween(450), label = "ambient")
+    Box(Modifier.fillMaxSize().clipToBounds().background(MusikColors.background)) {
+        AmbientArtwork(cover, Modifier.fillMaxSize().scale(1.45f).alpha(0.85f))
+        Box(Modifier.fillMaxSize().drawBehind {
+            drawRect(Brush.radialGradient(listOf(color.copy(alpha = 0.9f), color.copy(alpha = 0.4f), Color.Transparent),
+                center = Offset(size.width * 0.5f, 0f), radius = size.height.coerceAtLeast(1f) * 0.8f))
+            drawRect(Brush.radialGradient(listOf(color.copy(alpha = 0.36f), Color.Transparent),
+                center = Offset(size.width * 0.16f, size.height * 0.62f), radius = size.width.coerceAtLeast(1f)))
+        })
         Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.18f))
             .background(Brush.verticalGradient(listOf(Color.Transparent, MusikColors.background.copy(alpha = 0.6f)))))
     }
@@ -80,28 +91,36 @@ fun CoverBackdrop(trackId: Int) {
 
 /** Artist portrait at the right of the hero, fading into the warm smoky backdrop. */
 @Composable
-fun RadioArtistBackdrop(artist: String?, fallbackTrackId: Int?, modifier: Modifier = Modifier) {
+fun RadioArtistBackdrop(artist: String?, fallbackTrackId: Int?, animate: Boolean, modifier: Modifier = Modifier) {
     val photo = App.state.photos.fullUrl(App.api, artist)
     val context = LocalContext.current.applicationContext
     val cutout by produceState<Bitmap?>(null, photo) {
-        value = null
         value = photo?.let { ArtistCutouts.load(context, it) }
     }
+    val cover = if (fallbackTrackId != null) ambientCover(fallbackTrackId) else null
+    val tint by animateColorAsState(cover?.tint ?: MusikColors.accent, tween(650), label = "Цвет радио")
     val portrait = remember(cutout) { cutout?.asImageBitmap() }
     val portraitAlpha by animateFloatAsState(if (portrait != null) 1f else 0f, tween(350), label = "person")
-    BoxWithConstraints(modifier.fillMaxSize().background(Brush.linearGradient(listOf(Color(0xFFA94218), Color(0xFFD96B2B), Color(0xFF486653))))) {
-        if (portrait != null) {
-            Image(bitmap = portrait, contentDescription = null, contentScale = ContentScale.Fit,
+    BoxWithConstraints(modifier.fillMaxSize().background(Brush.linearGradient(listOf(MusikColors.background, tint.withBrightness(0.8f), Color(0xFF304438))))) {
+        if (fallbackTrackId != null) {
+            AmbientArtwork(cover, Modifier.fillMaxSize().alpha(0.25f))
+        }
+        MusicMist(Modifier.matchParentSize(), tint, animate) {
+            if (App.player.isPlaying) App.player.audioLight() else app.musik.android.playback.AudioLight()
+        }
+        Crossfade(portrait, Modifier.fillMaxHeight().fillMaxWidth(0.76f).align(Alignment.BottomEnd),
+            animationSpec = tween(430), label = "Портрет радио") { image ->
+        if (image != null) {
+            Image(bitmap = image, contentDescription = null, contentScale = ContentScale.Fit,
                 alignment = Alignment.BottomEnd,
-                modifier = Modifier.fillMaxHeight().fillMaxWidth(0.76f).align(Alignment.BottomEnd).alpha(portraitAlpha)
+                modifier = Modifier.fillMaxSize().alpha(portraitAlpha)
                     .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
                     .drawWithContent {
                         drawContent()
                         drawRect(Brush.horizontalGradient(0f to Color.Transparent, 0.22f to Color.White, 0.9f to Color.White, 1f to Color.Transparent), blendMode = BlendMode.DstIn)
                         drawRect(Brush.verticalGradient(0f to Color.Transparent, 0.15f to Color.White, 0.88f to Color.White, 1f to Color.Transparent), blendMode = BlendMode.DstIn)
                     })
-        } else if (fallbackTrackId != null) {
-            AmbientArtwork(fallbackTrackId, Modifier.fillMaxSize().alpha(0.35f))
+        }
         }
         Box(Modifier.fillMaxSize().background(Brush.horizontalGradient(listOf(Color.Black.copy(alpha = 0.46f), Color.Black.copy(alpha = 0.22f), Color.Transparent))))
         HazeTexture(Modifier.fillMaxSize().alpha(0.65f)

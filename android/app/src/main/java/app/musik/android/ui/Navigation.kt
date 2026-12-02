@@ -11,6 +11,7 @@ object Routes {
     const val DOWNLOADS = "downloads"
     const val PROFILE = "profile"
     const val SEARCH = "search"
+    const val SAVED_SEARCH = "saved-search"
     const val ARTIST = "artist/{name}"
     const val ALBUM = "album?artist={artist}&album={album}"
 
@@ -30,9 +31,9 @@ class Navigator(private val nav: NavHostController, private val closePlayer: () 
         nav.navigate(Routes.album(artist, album))
     }
 
-    fun openSearch() {
+    fun openSearch(savedOnly: Boolean = false) {
         closePlayer()
-        nav.navigate(Routes.SEARCH)
+        nav.navigate(if (savedOnly) Routes.SAVED_SEARCH else Routes.SEARCH)
     }
 
     fun back() = nav.popBackStack()

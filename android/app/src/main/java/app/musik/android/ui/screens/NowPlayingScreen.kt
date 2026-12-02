@@ -18,14 +18,19 @@ import app.musik.android.data.Haptics
 import app.musik.android.data.Passport
 import androidx.compose.material.icons.filled.Cached
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.interaction.collectIsDraggedAsState
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.material.icons.filled.Feedback
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -44,12 +49,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.relocation.BringIntoViewRequester
-import androidx.compose.foundation.relocation.bringIntoViewRequester
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.automirrored.filled.Notes
 import androidx.compose.material.icons.filled.HeartBroken
 import androidx.compose.material.icons.filled.Share
@@ -101,6 +102,9 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.input.pointer.util.VelocityTracker
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontStyle
@@ -141,23 +145,31 @@ fun NowPlayingScreen(onClose: () -> Unit) {
     val context = LocalContext.current
     var pane by rememberSaveable { mutableStateOf(0) }
     var showEqualizer by remember { mutableStateOf(false) }
-    var swiping by remember { mutableStateOf(false) }
-    val scroll = rememberScrollState()
-    val paneScroll = remember { BringIntoViewRequester() }
+    val scroll = rememberLazyListState()
+    val dragging by scroll.interactionSource.collectIsDraggedAsState()
+    var followLyrics by remember { mutableStateOf(true) }
+    LaunchedEffect(dragging) {
+        if (dragging) followLyrics = false
+        else {
+            delay(3_000)
+            followLyrics = true
+        }
+    }
     val scope = rememberCoroutineScope()
     fun openPane(value: Int) {
         pane = value
-        scope.launch { delay(80); paneScroll.bringIntoView() }
+        scope.launch { scroll.animateScrollToItem(1) }
     }
     Box(Modifier.fillMaxSize().background(MusikColors.background).pointerInput(Unit) { detectTapGestures { } }) {
         CoverBackdrop(track.id)
         BoxWithConstraints(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
             val viewport = maxHeight
-            Column(Modifier.fillMaxSize().verticalScroll(scroll, enabled = !swiping), horizontalAlignment = Alignment.CenterHorizontally) {
+            LazyColumn(Modifier.fillMaxSize(), state = scroll, horizontalAlignment = Alignment.CenterHorizontally) {
+                item("player-controls") {
                 AdaptivePlayerViewport(
                     viewportHeight = viewport,
                     header = { TopBar(track, onClose, { showEqualizer = true }, { openPane(1) }, { openPane(0) }) },
-                    cover = { SwipeCover(track, it) { active -> swiping = active } },
+                    cover = { SwipeCover(track, it, onClose) },
                     details = { TitleBlock(track) },
                     seek = { SeekBar() },
                     transport = { Transport(track) },
@@ -165,9 +177,10 @@ fun NowPlayingScreen(onClose: () -> Unit) {
                     similar = { SimilarButton(track) },
                 )
                 Spacer(Modifier.height(20.dp))
-                Box(Modifier.bringIntoViewRequester(paneScroll).padding(bottom = 32.dp)) {
-                    if (pane == 0) UpNext() else LyricsPane(track.id)
                 }
+                if (pane == 0) upNext(player)
+                else item("lyrics") { LyricsPane(track.id, followLyrics && scroll.firstVisibleItemIndex > 0) }
+                item("bottom-space") { Spacer(Modifier.height(32.dp)) }
             }
         }
     }
@@ -228,6 +241,8 @@ private fun TopBar(track: Track, onClose: () -> Unit, onEqualizer: () -> Unit, o
     val player = App.player
     val context = LocalContext.current
     var menu by remember { mutableStateOf(false) }
+    var reporting by remember(track.id) { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
     Box(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp)) {
         // the title sits exactly in the middle of the screen whatever the width of the buttons around it
         Column(
@@ -250,6 +265,27 @@ private fun TopBar(track: Track, onClose: () -> Unit, onEqualizer: () -> Unit, o
         Row(Modifier.align(Alignment.CenterStart), verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = onClose) {
                 Icon(Icons.Filled.KeyboardArrowDown, "Свернуть", Modifier.size(30.dp), tint = Color.White)
+            }
+            IconButton(
+                enabled = !reporting && player.networkUp && !App.state.offlineLaunch,
+                onClick = {
+                    reporting = true
+                    Haptics.tick(context, App.settings)
+                    scope.launch {
+                        try {
+                            App.api.addCensoredTrack(track.id)
+                            App.state.show("Трек добавлен в список /censored")
+                        } catch (e: kotlinx.coroutines.CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            App.state.show(e)
+                        } finally {
+                            reporting = false
+                        }
+                    }
+                },
+            ) {
+                Icon(Icons.Filled.Feedback, "Трек с цензурой")
             }
         }
         Row(Modifier.align(Alignment.CenterEnd), verticalAlignment = Alignment.CenterVertically) {
@@ -274,39 +310,65 @@ private fun TopBar(track: Track, onClose: () -> Unit, onEqualizer: () -> Unit, o
 
 /** The cover; a sideways swipe skips forward (left) or goes back (right). */
 @Composable
-private fun SwipeCover(track: Track, modifier: Modifier, onSwiping: (Boolean) -> Unit) {
+private fun SwipeCover(track: Track, modifier: Modifier, onClose: () -> Unit) {
     val player = App.player
-    val scope = rememberCoroutineScope()
-    val offset = remember { Animatable(0f) }
+    val context = LocalContext.current
+    var displacement by remember(track.id) { mutableFloatStateOf(0f) }
+    var dragging by remember(track.id) { mutableStateOf(false) }
+    val settled by animateFloatAsState(if (dragging) displacement else 0f, spring(), label = "Обложка")
+    val offset = if (dragging) displacement else settled
     val threshold = with(LocalDensity.current) { 90.dp.toPx() }
     val scale by animateFloatAsState(if (player.isPlaying || player.isBuffering || player.busy) 1f else 0.94f, spring(dampingRatio = 0.8f), label = "scale")
-    LaunchedEffect(track.id) { offset.snapTo(0f) }
     Box(
         modifier
-            .offset { IntOffset(offset.value.roundToInt(), 0) }
+            .offset { IntOffset(offset.roundToInt(), 0) }
             .graphicsLayer {
-                alpha = 1f - (abs(offset.value) / (threshold * 3)).coerceIn(0f, 0.6f)
-                rotationZ = offset.value / threshold * 2f
+                alpha = 1f - (abs(offset) / (threshold * 4)).coerceIn(0f, 0.35f)
             }
             .scale(scale)
-            .pointerInput(track.id) {
-                detectHorizontalDragGestures(
-                    onDragStart = { onSwiping(true) },
-                    onDragEnd = {
-                        onSwiping(false)
-                        val v = offset.value
-                        scope.launch {
-                            when {
-                                v < -threshold -> { player.skip(); offset.animateTo(-threshold * 4, tween(160)) }
-                                v > threshold -> { player.back(); offset.animateTo(threshold * 4, tween(160)) }
-                                else -> offset.animateTo(0f, spring())
+            .pointerInput(track.id, threshold, onClose) {
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    val tracker = VelocityTracker()
+                    tracker.addPosition(down.uptimeMillis, down.position)
+                    var total = Offset.Zero
+                    var horizontal: Boolean? = null
+                    try {
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                            if (change.isConsumed || event.changes.count { it.pressed } > 1) break
+                            tracker.addPosition(change.uptimeMillis, change.position)
+                            if (!change.pressed) {
+                                val velocity = tracker.calculateVelocity()
+                                if (horizontal == true && !player.busy) {
+                                    val projected = total.x + velocity.x * 0.15f
+                                    if (abs(projected) >= threshold) {
+                                        Haptics.tick(context, App.settings)
+                                        if (projected < 0) player.skip() else player.back()
+                                    }
+                                } else if (horizontal == false &&
+                                    (total.y >= 55.dp.toPx() || (total.y >= 20.dp.toPx() && velocity.y >= 550.dp.toPx()))) {
+                                    onClose()
+                                }
+                                break
+                            }
+                            total += change.positionChange()
+                            if (horizontal == null && total.getDistance() >= viewConfiguration.touchSlop) {
+                                horizontal = abs(total.x) > abs(total.y)
+                                if (horizontal == false && total.y < 0) break
+                            }
+                            if (horizontal != null) {
+                                change.consume()
+                                if (horizontal == true) {
+                                    dragging = true
+                                    displacement = total.x * 0.6f
+                                }
                             }
                         }
-                    },
-                    onDragCancel = { onSwiping(false); scope.launch { offset.animateTo(0f, spring()) } },
-                ) { change, drag ->
-                    change.consume()
-                    scope.launch { offset.snapTo(offset.value + drag) }
+                    } finally {
+                        dragging = false
+                    }
                 }
             }
             .shadow(28.dp, RoundedCornerShape(28.dp)),
@@ -479,21 +541,28 @@ private fun SimilarButton(track: Track) {
     }
 }
 
-@Composable
-private fun UpNext() {
-    val player = App.player
-    Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        val header = MaterialTheme.typography.labelLarge
-        if (player.fixed) {
-            Text("В этом списке · ${player.playlist.size}", color = Color.White.copy(alpha = 0.75f), style = header)
-            player.playlist.forEachIndexed { i, t ->
-                TrackRow(t, index = i, onDark = true) { player.jump(t.id, t.position ?: i) }
+private fun LazyListScope.upNext(player: PlayerController) {
+    val playlist = player.playlist
+    val queue = player.queue
+    val fixed = player.fixed
+    item("queue-heading") {
+        Text(if (fixed) "В этом списке · ${playlist.size}" else "Дальше в радио",
+            Modifier.fillMaxWidth().padding(horizontal = 20.dp),
+            color = Color.White.copy(alpha = 0.75f), style = MaterialTheme.typography.labelLarge)
+    }
+    if (fixed) {
+        itemsIndexed(playlist) { i, track ->
+            Box(Modifier.fillMaxWidth().padding(horizontal = 20.dp)) {
+                TrackRow(track, index = i, onDark = true) { player.jump(track.id, track.position ?: i) }
             }
-        } else {
-            Text("Дальше в радио", color = Color.White.copy(alpha = 0.75f), style = header)
-            player.queue.forEachIndexed { i, item -> QueueRow(item) { player.jump(item.trackId, i) } }
-            if (player.queue.isEmpty()) EmptyHint("Очередь пополнится после следующего трека")
         }
+    } else {
+        itemsIndexed(queue, key = { _, item -> item.trackId }) { i, item ->
+            Box(Modifier.fillMaxWidth().padding(horizontal = 20.dp)) {
+                QueueRow(item) { player.jump(item.trackId, i) }
+            }
+        }
+        if (queue.isEmpty()) item { EmptyHint("Очередь пополнится после следующего трека") }
     }
 }
 

@@ -226,8 +226,12 @@ final class PlayerController: ObservableObject {
         } catch {}
     }
 
+    private var personalRadio = false
+    private var startReport: Task<Void, Never>?
+
     private func apply(_ p: PlayPayload, autoplay: Bool) {
         leaveOffline()
+        personalRadio = p.personalRadio == true
         if let sid = p.sessionId { setSession(sid) }
         if let m = p.maturity { maturity = m }
         let tracks = p.tracks ?? []
@@ -307,6 +311,7 @@ final class PlayerController: ObservableObject {
     }
 
     func skip(reason: String = "skipped") {
+        guard !personalRadio || !busy else { return }
         crossfadeArmed = false
         stopFadeNow()
         if offlineMode {
@@ -315,13 +320,16 @@ final class PlayerController: ObservableObject {
         }
         guard let track = current, sessionId != nil else { return }
         let mood = reason == "mood_shift"
-        if !mood, playAheadLocally(after: track, event: "skip", reason: reason) { return }
+        if !personalRadio, !mood, playAheadLocally(after: track, event: "skip", reason: reason) { return }
+        let report = personalRadio ? startReport : nil
         generation += 1
         let req = nextRequest()
         player.pause()
         Task {
             defer { self.finish(req) }
             do {
+                await report?.value
+                guard req == self.requestSeq else { return }
                 let res = try await self.postEvent("skip", track: track, reason: reason,
                                                    retry: true, timeout: Self.eventTimeout)
                 guard req == self.requestSeq, let res else { return }
@@ -374,13 +382,16 @@ final class PlayerController: ObservableObject {
             offlineStep(+1)
             return
         }
-        if playAheadLocally(after: track, event: "track_end", reason: "completed") { return }
+        if !personalRadio, playAheadLocally(after: track, event: "track_end", reason: "completed") { return }
+        let report = personalRadio ? startReport : nil
         generation += 1
         requestSeq += 1
         let req = requestSeq
         position = duration
         Task {
             do {
+                await report?.value
+                guard req == self.requestSeq else { return }
                 let res = try await self.postEvent("track_end", track: track, reason: "completed",
                                                    retry: true, timeout: Self.eventTimeout)
                 guard req == self.requestSeq, let res else { return }
@@ -430,7 +441,7 @@ final class PlayerController: ObservableObject {
         if var next = res.next {
             // The server's view of the queue can lag behind the phone (it played its own
             // copy ahead of the answer): never start the track that has just ended again.
-            if !fixed, next.id == ended.id,
+            if !personalRadio, !fixed, next.id == ended.id,
                let other = queue.map(\.asTrack).first(where: { $0.id != ended.id }) {
                 next = other
             }
@@ -442,6 +453,7 @@ final class PlayerController: ObservableObject {
     }
 
     private func applyLists(_ res: EventResult) {
+        if let personal = res.personalRadio { personalRadio = personal }
         if let sid = res.sessionId { setSession(sid) }
         if let m = res.maturity { maturity = m }
         if let name = res.name.nonEmpty { listName = name }
@@ -608,7 +620,8 @@ final class PlayerController: ObservableObject {
     private func sendStart(_ track: Track) {
         startSent = true
         guard !offlineMode else { return }
-        Task { _ = try? await self.postEvent("track_start", track: track) }
+        let timeout = personalRadio ? Self.eventTimeout : nil
+        startReport = Task { _ = try? await self.postEvent("track_start", track: track, timeout: timeout) }
     }
 
     private func observe(_ item: AVPlayerItem, gen: Int) {
@@ -957,7 +970,7 @@ final class PlayerController: ObservableObject {
         Task {
             defer { self.finish(req) }
             do {
-                let payload: PlayPayload = try await self.api.post("/api/radio/start", [:])
+                let payload = try await self.onlinePlayback()
                 guard req == self.requestSeq else { return }
                 self.app?.show("Сеть вернулась — снова онлайн-радио")
                 self.apply(payload, autoplay: true)
@@ -969,6 +982,17 @@ final class PlayerController: ObservableObject {
                 self.offlineStep(+1)
             }
         }
+    }
+
+    private func onlinePlayback() async throws -> PlayPayload {
+        if personalRadio, let sid = sessionId {
+            do {
+                return try await api.get("/api/now", query: [URLQueryItem(name: "session_id", value: sid)])
+            } catch let error as APIError where error.isNotFound {
+                // The server may have expired the old session while we were offline.
+            }
+        }
+        return try await api.post("/api/radio/start", [:])
     }
 
     /// Checks every 15 s whether the server answers again. Doesn't rely on NWPathMonitor

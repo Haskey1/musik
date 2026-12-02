@@ -16,6 +16,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.filled.WifiOff
 import androidx.compose.material3.CircularProgressIndicator
@@ -31,6 +32,7 @@ import androidx.compose.ui.unit.dp
 import app.musik.android.data.formatBytes
 import app.musik.android.data.tracksWord
 import app.musik.android.ui.App
+import app.musik.android.ui.LocalNavigator
 import app.musik.android.ui.StatusBarScrim
 import app.musik.android.ui.ChipButton
 import app.musik.android.ui.EmptyHint
@@ -46,6 +48,7 @@ fun DownloadsScreen() {
     val player = App.player
     val offline = App.offline
     val items = offline.savedTracks
+    val nav = LocalNavigator.current
 
     fun play(index: Int, shuffle: Boolean) = player.playOffline(items.map { it.track }, index, shuffle)
 
@@ -55,7 +58,12 @@ fun DownloadsScreen() {
     LazyColumn(Modifier.fillMaxSize(), state = listState, contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 24.dp)) {
         item {
             Column(Modifier.statusBarsPadding().padding(top = 12.dp, bottom = 8.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("Сохранённые", style = displayStyle(32))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Сохранённые", Modifier.weight(1f), style = displayStyle(24))
+                    IconButton(onClick = { nav.openSearch(savedOnly = true) }) {
+                        Icon(Icons.Filled.Search, "Поиск в сохранённых")
+                    }
+                }
                 if (!player.networkUp || state.offlineLaunch) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         Icon(Icons.Filled.WifiOff, null, Modifier.size(16.dp), tint = MusikColors.accentBright)
