@@ -1,5 +1,9 @@
 package app.musik.android.ui.screens
 
+import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+
 import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
@@ -102,6 +106,7 @@ fun MainScreen(state: AppState) {
     val context = androidx.compose.ui.platform.LocalContext.current
     val entry by nav.currentBackStackEntryAsState()
     val route = entry?.destination?.route
+    val lifecycle by LocalLifecycleOwner.current.lifecycle.currentStateFlow.collectAsState()
     // the tab the user is in, also while a page of it (artist, album, search) is open
     var activeTab by rememberSaveable { mutableStateOf(initialTab) }
     LaunchedEffect(route) { if (tabs.any { it.route == route }) activeTab = route!! }
@@ -160,7 +165,9 @@ fun MainScreen(state: AppState) {
                 },
             ) { padding ->
                 NavHost(nav, startDestination = initialTab, modifier = Modifier.padding(bottom = padding.calculateBottomPadding())) {
-                    composable(Routes.HOME) { HomeScreen(animate = route == Routes.HOME && !showPlayer) }
+                    composable(Routes.HOME) {
+                        HomeScreen(animate = route == Routes.HOME && !showPlayer && lifecycle.isAtLeast(Lifecycle.State.RESUMED))
+                    }
                     composable(Routes.LIBRARY) { LibraryScreen() }
                     composable(Routes.DOWNLOADS) { DownloadsScreen() }
                     composable(Routes.PROFILE) { ProfileScreen() }
@@ -217,7 +224,7 @@ private fun MiniPlayer(onOpen: () -> Unit) {
             Row(Modifier.weight(1f).clickable(onClickLabel = "Открыть плеер", onClick = onOpen)
                 .pointerInput(track.id, threshold) {
                     detectHorizontalDragGestures(onDragStart = { drag = 0f }, onDragEnd = {
-                        if (abs(drag) > threshold) {
+                        if (!player.busy && abs(drag) > threshold) {
                             Haptics.tick(context, App.settings)
                             if (drag < 0) player.skip() else player.back()
                         }
@@ -226,12 +233,12 @@ private fun MiniPlayer(onOpen: () -> Unit) {
                 }, horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
                 Artwork(track.id, Modifier.size(42.dp), 96, track.displayTitle, RoundedCornerShape(8.dp))
                 Column(Modifier.weight(1f)) {
-                Text(track.displayTitle, Modifier.basicMarquee(iterations = Int.MAX_VALUE), maxLines = 1, softWrap = false, fontWeight = FontWeight.SemiBold)
-                Text(
-                    if (player.offlineMode) "офлайн · ${track.displayArtist}" else track.displayArtist,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis,
-                    color = MusikColors.muted, style = MaterialTheme.typography.bodySmall,
-                )
+                    Text(track.displayTitle, Modifier.basicMarquee(iterations = Int.MAX_VALUE), maxLines = 1, softWrap = false, fontWeight = FontWeight.SemiBold)
+                    Text(
+                        if (player.offlineMode) "офлайн · ${track.displayArtist}" else track.displayArtist,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        color = MusikColors.muted, style = MaterialTheme.typography.bodySmall,
+                    )
                 }
             }
             IconButton(onClick = { Haptics.press(context, App.settings); player.togglePlay() }) {

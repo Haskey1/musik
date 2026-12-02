@@ -397,9 +397,12 @@ internal fun YearRecapScreen(onClose: () -> Unit) {
                                         onClose()
                                     },
                                     onShare = {
-                                        val track = data.topTrack
-                                        val text = "Мой ${data.year} в musik · ${number((data.stats.seconds / 60).toInt())} мин музыки" +
-                                            (track?.let { " · ${it.title} — ${it.artist}" } ?: "")
+                                        val text = listOfNotNull(
+                                            "Мой ${data.year} в musik",
+                                            data.listeningTime()?.let { "$it музыки" },
+                                            data.topTrack?.let { "${it.title} — ${it.artist}" },
+                                            data.topArtist?.let { "Артист года — ${it.artist}" },
+                                        ).joinToString(" · ")
                                         context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply {
                                             type = "text/plain"
                                             putExtra(Intent.EXTRA_TEXT, text)
@@ -456,14 +459,17 @@ private fun RecapContent(
                 RecapButton("Начать →", onStart)
             }
             RecapPage.Time -> {
-                CoverFan(chart, artworkSize)
                 Text("Музыка была рядом", style = displayStyle(28))
-                val minutes = remember(recap.stats.seconds) { Animatable(0f) }
-                LaunchedEffect(minutes) { minutes.animateTo((recap.stats.seconds / 60).toFloat(), tween(950)) }
-                Text(number(minutes.value.toInt()), style = displayStyle(63), maxLines = 1)
-                Text("минут с музыкой", style = MaterialTheme.typography.titleLarge)
-                if (recap.stats.seconds >= 3600) Text("Если включить всё подряд — ${(recap.stats.seconds / 3600).toInt()} ч ${(recap.stats.seconds / 60).toInt() % 60} мин")
-                Text("Прослушиваний за год · ${number(recap.stats.plays)}")
+                val minutes = (recap.stats.seconds / 60).toInt()
+                val count = remember(recap.stats.seconds) { Animatable(0f) }
+                LaunchedEffect(count) { count.animateTo((if (minutes > 0) minutes else recap.stats.seconds.toInt()).toFloat(), tween(950)) }
+                Text(number(count.value.toInt()), style = displayStyle(63), maxLines = 1)
+                Text(if (minutes > 0) "минут с музыкой" else "секунд с музыкой", style = MaterialTheme.typography.titleLarge)
+                Column(Modifier.fillMaxWidth().recapReveal(200).recapGlass().padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("Прослушиваний за год · ${number(recap.stats.plays)}")
+                    if (minutes >= 60) Text("Если включить всё подряд — ${minutes / 60} ч ${minutes % 60} мин")
+                }
             }
             RecapPage.Track -> if (track != null) {
                 Text("Твой трек года", style = displayStyle(28))
@@ -496,8 +502,11 @@ private fun RecapContent(
             RecapPage.Tracks -> {
                 Text("Твой хит-парад", style = displayStyle(38))
                 Text("Песни, к которым ты возвращался чаще всего.")
-                recap.chart.take(5).forEach { (i, item) ->
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Column(Modifier.recapGlass().padding(horizontal = 10.dp)) {
+                recap.chart.take(5).forEachIndexed { order, (i, item) ->
+                    if (order > 0) HorizontalDivider(color = Color.White.copy(alpha = 0.12f))
+                    Row(Modifier.fillMaxWidth().recapReveal(80 + order * 85).padding(vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         Text("${i + 1}", Modifier.width(30.dp), style = displayStyle(26))
                         RecapCover(item, if (i == 0) featuredCover else Modifier,
                             minOf(55.dp, artworkSize / 5), tint, playing && i == 0, light)
@@ -508,12 +517,16 @@ private fun RecapContent(
                         Text("×${item.count}", style = MaterialTheme.typography.labelMedium)
                     }
                 }
+                }
             }
             RecapPage.Artists -> {
                 Text("Твои люди", style = displayStyle(42))
                 Text("Эти голоса звучали у тебя чаще других.")
-                recap.artists.take(3).forEach { (i, item) ->
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                Column(Modifier.recapGlass().padding(horizontal = 10.dp)) {
+                recap.artists.take(3).forEachIndexed { order, (i, item) ->
+                    if (order > 0) HorizontalDivider(color = Color.White.copy(alpha = 0.12f))
+                    Row(Modifier.fillMaxWidth().recapReveal(80 + order * 120).padding(vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                         Text("${i + 1}", style = displayStyle(30))
                         Artwork(recap.stats.tracks.firstOrNull { it.artist == item.artist }?.id,
                             Modifier.size(minOf(76.dp, artworkSize / 3)).clip(CircleShape), fallback = item.artist,
@@ -524,27 +537,57 @@ private fun RecapContent(
                         }
                     }
                 }
+                }
             }
             RecapPage.Repeat -> recap.repeatTrack?.let {
-                Text("На повторе", style = displayStyle(36))
+                Text("Один трек на повторе", style = displayStyle(36))
                 RecapCover(it, Modifier, artworkSize, tint, playing, light)
                 Text(it.title, style = displayStyle(30), maxLines = 2)
                 Text(it.artist)
                 Text("Прослушиваний · ${number(it.count)}")
+                Text("За год у этого артиста ты включал только этот трек.", Modifier.recapReveal(240))
             } ?: Unit
             RecapPage.Finish -> {
                 Text("Так звучал\nтвой ${recap.year}", style = displayStyle(44))
-                if (chart.isNotEmpty()) {
-                    CoverFan(chart, artworkSize * 0.7f)
-                    Text("${number((recap.stats.seconds / 60).toInt())} минут вместе", fontWeight = FontWeight.Bold)
-                    if (track != null) Text("Трек года — ${track.title}", maxLines = 2)
-                    if (artist != null) Text("Артист года — ${artist.artist}", maxLines = 2)
-                    RecapButton("Слушать плейлист года", onPlaylist)
+                CoverFan(chart, artworkSize * 0.7f)
+                val time = recap.listeningTime()
+                if (time != null || track != null || artist != null) {
+                    Column(Modifier.fillMaxWidth().recapReveal(130).recapGlass().padding(15.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                        if (time != null) Text("$time с музыкой", fontWeight = FontWeight.Bold)
+                        if (track != null) Text("Трек года — ${track.title}", maxLines = 2)
+                        if (artist != null) Text("Артист года — ${artist.artist}", maxLines = 2)
+                    }
+                }
+                if (chart.isNotEmpty()) RecapButton("Слушать плейлист года", onPlaylist)
+                if (time != null || track != null || artist != null) {
                     OutlinedButton(onClick = onShare) { Text("Поделиться итогами", color = recapCream) }
-                } else Text("В истории пока нет треков за этот год.")
+                }
+                if (recap.pages().size == 2) Text("Пока мало данных для итогов года.")
                 TextButton(onClick = onReplay) { Text("Смотреть снова", color = recapCream) }
             }
         }
+    }
+}
+
+private fun RecapPayload.listeningTime(): String? {
+    val seconds = stats.seconds.toInt()
+    return when {
+        seconds >= 60 -> "${number(seconds / 60)} мин"
+        seconds >= 1 -> "${number(seconds)} сек"
+        else -> null
+    }
+}
+
+private fun Modifier.recapGlass() = background(Color.Black.copy(alpha = 0.25f), RoundedCornerShape(22.dp))
+
+@Composable
+private fun Modifier.recapReveal(delayMillis: Int): Modifier {
+    val progress = remember { Animatable(0f) }
+    LaunchedEffect(progress) { progress.animateTo(1f, tween(360, delayMillis = delayMillis)) }
+    return graphicsLayer {
+        alpha = progress.value
+        translationY = 12.dp.toPx() * (1f - progress.value)
     }
 }
 

@@ -1,6 +1,5 @@
 package app.musik.android.ui
 
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.Crossfade
@@ -23,7 +22,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.*
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
@@ -31,6 +29,7 @@ import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import app.musik.android.playback.AudioLight
 import androidx.compose.ui.unit.dp
 
 /** Already soft pixels render consistently on every supported Android version. */
@@ -93,34 +92,35 @@ fun CoverBackdrop(trackId: Int) {
 @Composable
 fun RadioArtistBackdrop(artist: String?, fallbackTrackId: Int?, animate: Boolean, modifier: Modifier = Modifier) {
     val photo = App.state.photos.fullUrl(App.api, artist)
+    val coverUrl = fallbackTrackId?.let { App.api.artworkUrl(it, 640) }
     val context = LocalContext.current.applicationContext
-    val cutout by produceState<Bitmap?>(null, photo) {
+    val cutout by produceState<Bitmap?>(null, photo, coverUrl) {
         value = photo?.let { ArtistCutouts.load(context, it) }
+            ?: coverUrl?.let { ArtistCutouts.load(context, it) }
     }
     val cover = if (fallbackTrackId != null) ambientCover(fallbackTrackId) else null
     val tint by animateColorAsState(cover?.tint ?: MusikColors.accent, tween(650), label = "Цвет радио")
     val portrait = remember(cutout) { cutout?.asImageBitmap() }
-    val portraitAlpha by animateFloatAsState(if (portrait != null) 1f else 0f, tween(350), label = "person")
     BoxWithConstraints(modifier.fillMaxSize().background(Brush.linearGradient(listOf(MusikColors.background, tint.withBrightness(0.8f), Color(0xFF304438))))) {
         if (fallbackTrackId != null) {
             AmbientArtwork(cover, Modifier.fillMaxSize().alpha(0.25f))
         }
         MusicMist(Modifier.matchParentSize(), tint, animate) {
-            if (App.player.isPlaying) App.player.audioLight() else app.musik.android.playback.AudioLight()
+            if (App.player.isPlaying) App.player.audioLight() else AudioLight()
         }
         Crossfade(portrait, Modifier.fillMaxHeight().fillMaxWidth(0.76f).align(Alignment.BottomEnd),
             animationSpec = tween(430), label = "Портрет радио") { image ->
-        if (image != null) {
-            Image(bitmap = image, contentDescription = null, contentScale = ContentScale.Fit,
-                alignment = Alignment.BottomEnd,
-                modifier = Modifier.fillMaxSize().alpha(portraitAlpha)
+            if (image != null) {
+                Image(bitmap = image, contentDescription = null, contentScale = ContentScale.Fit,
+                    alignment = Alignment.BottomEnd,
+                    modifier = Modifier.fillMaxSize()
                     .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
                     .drawWithContent {
                         drawContent()
                         drawRect(Brush.horizontalGradient(0f to Color.Transparent, 0.22f to Color.White, 0.9f to Color.White, 1f to Color.Transparent), blendMode = BlendMode.DstIn)
                         drawRect(Brush.verticalGradient(0f to Color.Transparent, 0.15f to Color.White, 0.88f to Color.White, 1f to Color.Transparent), blendMode = BlendMode.DstIn)
                     })
-        }
+            }
         }
         Box(Modifier.fillMaxSize().background(Brush.horizontalGradient(listOf(Color.Black.copy(alpha = 0.46f), Color.Black.copy(alpha = 0.22f), Color.Transparent))))
         HazeTexture(Modifier.fillMaxSize().alpha(0.65f)
