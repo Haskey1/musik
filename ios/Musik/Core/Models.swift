@@ -59,6 +59,11 @@ struct PlayPayload: Decodable {
     var fixed: Bool?
     var maturity: String?
     var personalRadio: Bool?
+
+    func recoveryTrackID(avoiding heard: Set<Int>) -> Int? {
+        if let id = current?.id, !heard.contains(id) { return id }
+        return queue?.first(where: { !heard.contains($0.trackId) })?.trackId
+    }
 }
 
 /// A radio rule: hide (block) or play less often (downrank) a track or an artist.

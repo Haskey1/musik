@@ -4,6 +4,34 @@ import XCTest
 @testable import Musik
 
 final class PlayerAndRadioTests: XCTestCase {
+    func testOfflineQueueKeepsPrefetchedTracksAheadOfSavedTracks() {
+        let upcoming = [Track(id: 20), Track(id: 30)]
+        let saved = [Track(id: 50), Track(id: 30), Track(id: 10), Track(id: 60)]
+        let playable: Set<Int> = [10, 20, 30, 50]
+
+        let queue = PlayerController.offlineQueue(upcoming: upcoming, saved: saved, excluding: 10) {
+            playable.contains($0)
+        }
+
+        XCTAssertEqual(queue.map(\.id), [20, 30, 50])
+    }
+
+    func testOfflineQueueUsesSecondPrefetchedTrackWhenFirstDownloadIsIncomplete() {
+        let queue = PlayerController.offlineQueue(upcoming: [Track(id: 20), Track(id: 30)],
+                                                  saved: [], excluding: 10) { $0 == 30 }
+
+        XCTAssertEqual(queue.map(\.id), [30])
+    }
+
+    func testRadioRecoverySkipsInterruptedAndLocallyPlayedTracks() {
+        let payload = PlayPayload(current: Track(id: 10),
+                                  queue: [QueueItem(trackId: 20), QueueItem(trackId: 30)])
+
+        XCTAssertEqual(payload.recoveryTrackID(avoiding: [10, 20]), 30)
+        XCTAssertEqual(payload.recoveryTrackID(avoiding: [20]), 10)
+        XCTAssertNil(payload.recoveryTrackID(avoiding: [10, 20, 30]))
+    }
+
     func testMiniPlayerAllowsItsOpenTapWhileCoverDoesNot() async throws {
         try await MainActor.run {
             let surface = PlayerPanSurface.Surface(frame: .zero)

@@ -128,6 +128,10 @@ struct NowPlayingView: View {
                     .accessibilityLabel("Поделиться")
                 }
                 Menu {
+                    Button { player.startRadio(seed: track.id) } label: {
+                        Label("Радио от трека", systemImage: "dot.radiowaves.left.and.right")
+                    }
+                    .disabled(player.busy || !player.networkUp)
                     Button(action: onLyrics) {
                         Label("Текст", systemImage: "text.alignleft")
                     }
@@ -186,10 +190,18 @@ struct NowPlayingView: View {
     private func titleBlock(_ track: Track) -> some View {
         VStack(spacing: 6) {
             HStack(spacing: 12) {
-                ArtistAvatar(artist: track.displayArtist, coverTrackId: nil, size: 96, cornerRadius: 24)
-                    .frame(width: 48, height: 48)
-                    .accessibilityHidden(true)
-                    .task { await ArtistPhotos.shared.refresh(app.api) }
+                Group {
+                    if let artist = track.artist.nonEmpty {
+                        Button { app.pendingRoute = .artist(artist) } label: {
+                            artistAvatar(track)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Открыть карточку артиста «\(artist)»")
+                    } else {
+                        artistAvatar(track).accessibilityHidden(true)
+                    }
+                }
+                .task { await ArtistPhotos.shared.refresh(app.api) }
                 VStack(alignment: .leading, spacing: 3) {
                     MarqueeText(text: track.displayTitle, font: .display(20))
                     HStack(spacing: 5) {
@@ -218,6 +230,12 @@ struct NowPlayingView: View {
                 .frame(maxWidth: .infinity, alignment: .center)
         }
         .padding(.horizontal, 24)
+    }
+
+    private func artistAvatar(_ track: Track) -> some View {
+        ArtistAvatar(artist: track.displayArtist, coverTrackId: nil, size: 96, cornerRadius: 24)
+            .frame(width: 48, height: 48)
+            .contentShape(Rectangle())
     }
 
     private var transport: some View {
@@ -285,11 +303,14 @@ struct NowPlayingView: View {
         HStack {
             Button {
                 Haptics.tap()
-                player.seek(to: 0)
+                player.toggleRepeat()
             } label: {
-                Image(systemName: "repeat").font(.title3)
+                Image(systemName: player.repeatTrack ? "repeat.1" : "repeat")
+                    .font(.title3)
+                    .foregroundStyle(player.repeatTrack ? Theme.accentBright : .white)
             }
-            .accessibilityLabel("С начала")
+            .accessibilityLabel("Повтор трека")
+            .accessibilityValue(player.repeatTrack ? "Включён" : "Выключен")
             Spacer(minLength: 12)
             Button {
                 Haptics.tap()
@@ -362,7 +383,7 @@ struct NowPlayingView: View {
             .contentShape(RoundedRectangle(cornerRadius: 18))
         }
         .buttonStyle(.plain)
-        .disabled(player.busy || player.offlineMode)
+        .disabled(player.busy || !player.networkUp)
         .padding(.horizontal, 24)
     }
 
@@ -377,7 +398,7 @@ struct NowPlayingView: View {
                 ForEach(playlist.indices, id: \.self) { i in
                     let t = playlist[i]
                     TrackRow(track: t, index: i) {
-                        player.jump(trackId: t.id, index: t.position ?? i)
+                        player.jump(trackId: t.id, index: player.offlineMode ? i : (t.position ?? i))
                     }
                 }
             } else {

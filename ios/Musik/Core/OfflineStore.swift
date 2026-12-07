@@ -46,6 +46,7 @@ final class OfflineStore: ObservableObject {
     private let prefetchDir: URL
     private var prefetched: [Int: URL] = [:]
     private var prefetching: Set<Int> = []
+    private var prefetchProtected: Set<Int> = []
     private var pending: [(track: Track, auto: Bool)] = []
     private var worker: Task<Void, Never>?
     private let prefetchLimit = 8
@@ -211,14 +212,16 @@ final class OfflineStore: ObservableObject {
     // MARK: Prefetch
 
     /// Downloads upcoming tracks so the next one plays even if the connection drops.
-    func prefetch(_ tracks: [Track]) {
+    func prefetch(_ tracks: [Track], keeping currentID: Int?) {
+        prefetchProtected = Set(tracks.map(\.id))
+        if let currentID { prefetchProtected.insert(currentID) }
         for track in tracks where playableURL(track.id) == nil && !prefetching.contains(track.id) {
             prefetching.insert(track.id)
-            Task { [weak self] in
+            Task(priority: .utility) { [weak self] in
                 guard let self else { return }
                 if let file = await self.fetchAudio(track, into: self.prefetchDir) {
                     self.prefetched[track.id] = file
-                    self.trimPrefetch(keeping: Set(tracks.map(\.id)))
+                    self.trimPrefetch(keeping: self.prefetchProtected)
                 }
                 self.prefetching.remove(track.id)
             }
@@ -247,10 +250,11 @@ final class OfflineStore: ObservableObject {
         guard let api, let url = api.streamURL(for: track) else { return nil }
         do {
             let (tmp, resp) = try await api.download(from: url, timeout: 60)
-            guard let http = resp as? HTTPURLResponse else {
-                try? FileManager.default.removeItem(at: tmp)
-                return nil
-            }
+            defer { try? FileManager.default.removeItem(at: tmp) }
+            guard let http = resp as? HTTPURLResponse, http.statusCode == 200,
+                  let bytes = try tmp.resourceValues(forKeys: [.fileSizeKey]).fileSize, bytes > 0 else { return nil }
+            let mime = http.mimeType?.lowercased()
+            guard mime?.hasPrefix("text/") != true, mime != "application/json" else { return nil }
             let ext = Self.fileExtension(mime: http.mimeType, url: url)
             let dest = dir.appendingPathComponent("\(track.id).\(ext)")
             try? FileManager.default.removeItem(at: dest)

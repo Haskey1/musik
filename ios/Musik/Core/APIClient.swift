@@ -151,12 +151,14 @@ final class APIClient: @unchecked Sendable {
         }
     }
 
-    func get<T: Decodable>(_ path: String, query: [URLQueryItem] = [], as type: T.Type = T.self) async throws -> T {
-        try decode(type, from: try await send("GET", path, query: query))
+    func get<T: Decodable>(_ path: String, query: [URLQueryItem] = [], timeout: TimeInterval? = nil,
+                           as type: T.Type = T.self) async throws -> T {
+        try decode(type, from: try await send("GET", path, query: query, timeout: timeout))
     }
 
-    func post<T: Decodable>(_ path: String, _ body: [String: Any]? = nil, as type: T.Type = T.self) async throws -> T {
-        try decode(type, from: try await send("POST", path, body: body))
+    func post<T: Decodable>(_ path: String, _ body: [String: Any]? = nil, timeout: TimeInterval? = nil,
+                            as type: T.Type = T.self) async throws -> T {
+        try decode(type, from: try await send("POST", path, body: body, timeout: timeout))
     }
 
     /// Fetches raw bytes (artwork) with the same auth as API calls.
