@@ -73,3 +73,48 @@ func TestListeningPeriodStats(t *testing.T) {
 		t.Fatalf("yearly = %+v, %v", yearly, err)
 	}
 }
+
+func TestYearRecapStats(t *testing.T) {
+	s, _ := openTestStore(t)
+	_, err := s.DB.Exec(`INSERT INTO tracks(id,path,title,artist,created_at,updated_at) VALUES
+        (1,'/one','One','A','2026-01-01','2026-01-01'),
+        (2,'/two','Two','A','2026-01-01','2026-01-01'),
+        (3,'/three','Three','B','2026-01-01','2026-01-01'),
+        (4,'/four','Four','C','2026-01-01','2026-01-01')`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	add := func(id int, imp, stamp string, duration, seconds int, reason string) {
+		t.Helper()
+		_, err := s.DB.Exec(`INSERT INTO listening_history(profile_id,track_id,ts,source,action,session_id,duration_sec,listened_sec,impression_id,reason)
+            VALUES(?,?,?,'manual','track_end','session',?,?,?,?)`, s.ProfileID, id, stamp, duration, seconds, imp, reason)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	const early = "2026-01-31 20:59:59"
+	const boundary = "2026-01-31T21:00:00Z"
+	add(1, "old", early, 100, 90, "")
+	add(3, "other-old", early, 100, 80, "")
+	add(4, "keep", early, 20, 20, "")
+	add(1, "brief", boundary, 100, 29, "")
+	add(1, "partial", boundary, 20, 17, "")
+	add(2, "exact", boundary, 100, 30, "")
+	add(2, "short", boundary, 20, 19, "completed")
+	from := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	until := from.AddDate(1, 0, 0)
+	ex := RecapExclusion{ProfileID: s.ProfileID, Artists: []string{"A", "B"}, Before: time.Date(2026, 2, 1, 0, 0, 0, 0, time.FixedZone("MSK", 10800))}
+	got, track, err := s.YearRecapStats(from, until, ex)
+	if err != nil || got.Plays != 5 || got.ListenedSeconds != 115 || len(got.Tracks) != 2 || len(got.Artists) != 2 || got.Artists[0].Artist != "A" || got.Artists[0].Count != 2 || track == nil || track.TrackID != 2 || track.Count != 2 {
+		t.Fatalf("recap=%+v clip=%+v err=%v", got, track, err)
+	}
+	ex.ProfileID = "unrelated"
+	got, _, err = s.YearRecapStats(from, until, ex)
+	if err != nil || got.Plays != 7 || len(got.Artists) != 3 || got.Artists[0].Count != 3 {
+		t.Fatalf("unrelated=%+v err=%v", got, err)
+	}
+	raw, err := s.ListeningPeriodStats(from, until)
+	if err != nil || raw.Plays != 7 || raw.Artists[0].Count != 5 {
+		t.Fatalf("ordinary stats=%+v err=%v", raw, err)
+	}
+}

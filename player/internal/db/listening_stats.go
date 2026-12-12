@@ -2,6 +2,7 @@ package db
 
 import (
 	"database/sql"
+	"strings"
 	"time"
 )
 
@@ -25,28 +26,64 @@ type ListeningPeriod struct {
 // summing progress and end events. Stable impression IDs deduplicate modern
 // plays; track_start boundaries distinguish repeated legacy plays in a session.
 func (s *Store) ListeningPeriodStats(from, until time.Time) (ListeningPeriod, error) {
-	out := ListeningPeriod{Tracks: []ListeningTrack{}, Artists: []ArtistCount{}}
+	return s.listeningStats(listeningPeriodPlays+`, filtered AS (SELECT * FROM period), ranked AS (SELECT * FROM filtered) `, listeningPeriodArgs(s.ProfileID, from, until))
+}
+
+// RecapExclusion applies only to the named profile and exact artist credits.
+type RecapExclusion struct {
+	ProfileID string    `json:"profile_id"`
+	Before    time.Time `json:"before"`
+	Artists   []string  `json:"artists"`
+}
+
+// YearRecapStats removes test plays from the entire recap. Brief starts still
+// contribute listening time but cannot determine any chart or its audio clips.
+func (s *Store) YearRecapStats(from, until time.Time, exclude RecapExclusion) (ListeningPeriod, *ListeningTrack, error) {
 	plays := listeningPeriodPlays
 	args := listeningPeriodArgs(s.ProfileID, from, until)
+	if exclude.ProfileID != "" && exclude.ProfileID == s.ProfileID && !exclude.Before.IsZero() && len(exclude.Artists) > 0 {
+		plays += `, filtered AS (SELECT p.* FROM period p WHERE
+            REPLACE(p.started_at,' ','T') >= ? OR NOT EXISTS (
+                SELECT 1 FROM tracks t WHERE t.id=p.track_id AND t.artist IN (` +
+			strings.TrimSuffix(strings.Repeat("?,", len(exclude.Artists)), ",") + `))) `
+		args = append(args, exclude.Before.UTC().Format("2006-01-02T15:04:05"))
+		for _, artist := range exclude.Artists {
+			args = append(args, artist)
+		}
+	} else {
+		plays += `, filtered AS (SELECT * FROM period) `
+	}
+	plays += `, ranked AS (SELECT * FROM filtered WHERE seconds>=30 OR short_done=1) `
+	stats, err := s.listeningStats(plays, args)
+	if err != nil || len(stats.Artists) == 0 {
+		return stats, nil, err
+	}
+	track, err := s.listeningArtistTrack(plays, args, stats.Artists[0].Artist)
+	return stats, track, err
+}
+
+func (s *Store) listeningStats(plays string, args []any) (ListeningPeriod, error) {
+	out := ListeningPeriod{Tracks: []ListeningTrack{}, Artists: []ArtistCount{}}
 	var finished int
-	err := s.DB.QueryRow(plays+`SELECT COUNT(*), COALESCE(SUM(seconds),0), COALESCE(SUM(finished),0) FROM period`, args...).Scan(&out.Plays, &out.ListenedSeconds, &finished)
+	err := s.DB.QueryRow(plays+`SELECT COUNT(*), COALESCE(SUM(seconds),0), COALESCE(SUM(finished),0) FROM filtered`, args...).Scan(&out.Plays, &out.ListenedSeconds, &finished)
 	if err != nil {
 		return out, err
 	}
 	if out.Plays > 0 {
 		out.FinishRate = float64(finished) / float64(out.Plays)
 	}
+
 	out.Tracks, err = QueryAll(s.DB, func(rows *sql.Rows, track *ListeningTrack) error {
 		return rows.Scan(&track.TrackID, &track.Title, &track.Artist, &track.Count)
 	}, plays+`SELECT p.track_id, COALESCE(t.title,''), COALESCE(t.artist,''), COUNT(*)
-        FROM period p JOIN tracks t ON t.id=p.track_id
+        FROM ranked p JOIN tracks t ON t.id=p.track_id
         GROUP BY p.track_id, t.title, t.artist ORDER BY COUNT(*) DESC, p.track_id LIMIT 5`, args...)
 	if err != nil {
 		return out, err
 	}
 	out.Artists, err = QueryAll(s.DB, func(rows *sql.Rows, artist *ArtistCount) error {
 		return rows.Scan(&artist.Artist, &artist.Count)
-	}, plays+`SELECT t.artist, COUNT(*) FROM period p JOIN tracks t ON t.id=p.track_id
+	}, plays+`SELECT t.artist, COUNT(*) FROM ranked p JOIN tracks t ON t.id=p.track_id
         WHERE COALESCE(t.artist,'') != '' GROUP BY t.artist
         ORDER BY COUNT(*) DESC, t.artist LIMIT 8`, args...)
 	if out.Tracks == nil {
@@ -70,6 +107,8 @@ const listeningPeriodPlays = `WITH events AS (
     ), plays AS (
         SELECT track_id, MIN(ts) AS started_at,
             MAX(CASE WHEN action IN ('track_start','track_end','skip') THEN 1 ELSE 0 END) AS started,
+            MAX(CASE WHEN duration_sec > 0 AND duration_sec < 30 AND
+                (reason='completed' OR listened_sec >= duration_sec) THEN 1 ELSE 0 END) AS short_done,
             MAX(CASE WHEN reason='completed' OR
                 (duration_sec > 0 AND listened_sec / duration_sec >= 0.8)
                 THEN 1 ELSE 0 END) AS finished,
@@ -85,11 +124,11 @@ func listeningPeriodArgs(profile string, from, until time.Time) []any {
 	return []any{profile, from.UTC().Format("2006-01-02T15:04:05"), until.UTC().Format("2006-01-02T15:04:05")}
 }
 
-func (s *Store) ListeningArtistTrack(from, until time.Time, artist string) (*ListeningTrack, error) {
+func (s *Store) listeningArtistTrack(plays string, args []any, artist string) (*ListeningTrack, error) {
 	var track ListeningTrack
-	args := append(listeningPeriodArgs(s.ProfileID, from, until), artist)
-	err := s.DB.QueryRow(listeningPeriodPlays+`SELECT p.track_id, COALESCE(t.title,''), t.artist, COUNT(*)
-        FROM period p JOIN tracks t ON t.id=p.track_id WHERE t.artist=?
+	args = append(args, artist)
+	err := s.DB.QueryRow(plays+`SELECT p.track_id, COALESCE(t.title,''), t.artist, COUNT(*)
+        FROM ranked p JOIN tracks t ON t.id=p.track_id WHERE t.artist=?
         GROUP BY p.track_id, t.title, t.artist ORDER BY COUNT(*) DESC, p.track_id LIMIT 1`, args...).
 		Scan(&track.TrackID, &track.Title, &track.Artist, &track.Count)
 	if err == sql.ErrNoRows {

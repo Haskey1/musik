@@ -1,6 +1,7 @@
 package api
 
 import (
+	"encoding/json"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -44,12 +45,14 @@ type yearRecap struct {
 func (s *Server) loadRecap() (yearRecap, error) {
 	from := time.Date(recapYear, 1, 1, 0, 0, 0, 0, time.UTC)
 	until := from.AddDate(1, 0, 0)
-	stats, err := s.Store.ListeningPeriodStats(from, until)
-	recap := yearRecap{Year: recapYear, Stats: stats}
-	if err == nil && len(stats.Artists) > 0 {
-		recap.ArtistTrack, err = s.Store.ListeningArtistTrack(from, until, stats.Artists[0].Artist)
+	var exclusion db.RecapExclusion
+	if raw := strings.TrimSpace(os.Getenv("MUSIK_RECAP_2026_EXCLUSION")); raw != "" {
+		if err := json.Unmarshal([]byte(raw), &exclusion); err != nil {
+			return yearRecap{}, err
+		}
 	}
-	return recap, err
+	stats, track, err := s.Store.YearRecapStats(from, until, exclusion)
+	return yearRecap{Year: recapYear, Stats: stats, ArtistTrack: track}, err
 }
 
 func (s *Server) handleYearRecap(w http.ResponseWriter, r *http.Request) {
