@@ -7,7 +7,7 @@ final class RecapSoundtrack: ObservableObject {
     private struct Response: Decodable { let audio: Data }
     private struct Clip {
         let data: Data
-        let envelope: RecapLightEnvelope?
+        var envelope: RecapLightEnvelope?
     }
 
     private var clips: [Int: Clip] = [:]
