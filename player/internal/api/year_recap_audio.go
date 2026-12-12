@@ -22,11 +22,18 @@ const recapClipSeconds = 16
 const recapSampleRate = 8000
 
 func recapClip(ctx context.Context, dir, source string) ([]byte, error) {
+	return recapAudio(ctx, dir, source, false)
+}
+func recapAudio(ctx context.Context, dir, source string, mix bool) ([]byte, error) {
 	info, err := os.Stat(source)
 	if err != nil {
 		return nil, err
 	}
-	key := fmt.Sprintf("%x", sha256.Sum256(fmt.Appendf(nil, "v1|%s|%d|%d", source, info.Size(), info.ModTime().UnixNano())))
+	version := "v1"
+	if mix {
+		version = "mix2"
+	}
+	key := fmt.Sprintf("%x", sha256.Sum256(fmt.Appendf(nil, "%s|%s|%d|%d", version, source, info.Size(), info.ModTime().UnixNano())))
 	target := filepath.Join(dir, key+".mp3")
 	if data, err := os.ReadFile(target); err == nil {
 		return data, nil
@@ -51,9 +58,15 @@ func recapClip(ctx context.Context, dir, source string) ([]byte, error) {
 			return nil, err
 		}
 		start := recapExcerptStart(pcm)
+		length, filter := recapClipSeconds, "afade=t=in:d=0.35,afade=t=out:st=15:d=1"
+		if mix {
+			// The phone handles fades. Leave enough headroom for equal-power overlap.
+			length = 60
+			start = min(start, max(0, len(pcm)/(2*recapSampleRate)-length))
+			filter = "loudnorm=I=-18:TP=-3.5:LRA=9,aresample=44100"
+		}
 		clip, err := exec.CommandContext(work, "ffmpeg", "-nostdin", "-v", "error", "-ss", fmt.Sprint(start),
-			"-i", source, "-vn", "-t", fmt.Sprint(recapClipSeconds), "-af",
-			"afade=t=in:d=0.35,afade=t=out:st=15:d=1", "-ac", "1", "-b:a", "64k", "-f", "mp3", "pipe:1").Output()
+			"-i", source, "-vn", "-t", fmt.Sprint(length), "-af", filter, "-ac", "1", "-b:a", "64k", "-f", "mp3", "pipe:1").Output()
 		if err != nil {
 			return nil, err
 		}

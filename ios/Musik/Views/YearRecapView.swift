@@ -11,6 +11,7 @@ struct RecapPayload: Decodable {
     let year: Int
     let stats: ListeningPeriod
     let artistTrack: ListeningTrack?
+    var story: RecapStory? = nil
 
     var rankedTracks: [(offset: Int, element: ListeningTrack)] {
         stats.tracks.enumerated().filter { $0.element.hasRecapMetadata }
@@ -43,7 +44,8 @@ struct RecapPayload: Decodable {
     }
 
     var pages: [RecapPage] {
-        RecapPage.allCases.filter { page in
+        if let story { return storyPages(story) }
+        return RecapPage.allCases.filter { page in
             switch page {
             case .intro, .finish: return true
             case .time: return stats.listenedSeconds >= 1
@@ -52,11 +54,13 @@ struct RecapPayload: Decodable {
             case .artist: return artistOfYear != nil
             case .artists: return rankedArtists.count > 1
             case .repeatTrack: return repeatTrack != nil
+            default: return false
             }
         }
     }
 
     func soundtrack(for page: RecapPage) -> ListeningTrack? {
+        if let story { return storyMusic(page, story).first }
         switch page {
         case .intro, .finish: return nil
         case .time: return chart.last
@@ -68,23 +72,17 @@ struct RecapPayload: Decodable {
             let artist = rankedArtists.first?.element.artist
             return chart.first { $0.artist == artist }
         case .repeatTrack: return repeatTrack
+        default: return nil
         }
     }
 }
 
-private extension ListeningTrack {
+extension ListeningTrack {
     var hasRecapMetadata: Bool {
         trackId > 0 && count > 0 &&
             !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
             !artist.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
-}
-
-private struct RecapClip: Decodable { let audio: Data }
-
-private struct CachedRecapClip {
-    let audio: Data
-    var envelope: RecapLightEnvelope?
 }
 
 struct YearRecapBanner: View {
@@ -137,8 +135,17 @@ struct YearRecapBanner: View {
 enum RecapPage: CaseIterable, Hashable {
     case intro, time, track, tracks, artist, artists, repeatTrack, finish
 
+    case welcome, first, world, streak, clock, day, pulse, dna, character
+    case surprise, secondChance, companion, discoveries, album, months, goodbye
+
     var palette: MistPalette {
         switch self {
+        case .welcome, .first, .day: return MistPalette(primary: 0.1, secondary: 0.02)
+        case .world, .clock, .dna: return MistPalette(primary: 0.61, secondary: 0.85)
+        case .streak, .discoveries, .months: return MistPalette(primary: 0.45, secondary: 0.59)
+        case .pulse, .surprise, .secondChance: return MistPalette(primary: 0.96, secondary: 0.72)
+        case .character, .album, .companion: return MistPalette(primary: 0.76, secondary: 0.03)
+        case .goodbye: return MistPalette(primary: 0.065, secondary: 0.94)
         case .intro: return MistPalette(primary: 0.08, secondary: 0.96)
         case .time: return MistPalette(primary: 0.13, secondary: 0.05)
         case .track: return MistPalette(primary: 0.97, secondary: 0.08)
@@ -162,21 +169,23 @@ struct YearRecapView: View {
     @ObservedObject private var photos = ArtistPhotos.shared
     @State private var recap: RecapPayload?
     @State private var error = false
+    private struct ShareItem: Identifiable {
+        let id = UUID()
+        let image: UIImage
+    }
+    @State private var poster: ShareItem?
+    @State private var resumeStory = false
     @State private var index = 0
     @State private var direction: CGFloat = 1
     @GestureState private var drag: CGFloat = 0
     @State private var progress = 0.0
-    @State private var loadingClip = false
+    @StateObject private var soundtrack = RecapSoundtrack()
     @State private var muted = false
     @State private var paused = false
     @State private var holding = false
     @State private var restoreMusic = false
-    @State private var audio: AVAudioPlayer?
-    @State private var outgoingAudio: AVAudioPlayer?
-    @State private var fadingTail = false
     @State private var clipLight = RecapClipLighting()
     @State private var mistColors = MistPaletteTransition(target: RecapPage.intro.palette)
-    @State private var clips: [Int: CachedRecapClip] = [:]
     @State private var coverLayout = RecapCoverLayout()
     @State private var coverDeparture: RecapCoverDeparture?
     @State private var coverFlight: RecapCoverFlight?
@@ -184,21 +193,48 @@ struct YearRecapView: View {
 
     private var pages: [RecapPage] { recap?.pages ?? [] }
     private var page: RecapPage { pages.indices.contains(index) ? pages[index] : .intro }
-    private var backingTrack: ListeningTrack? { recap?.soundtrack(for: page) }
+    private var months: [RecapStory.Month] { recap?.story?.months ?? [] }
+    private var monthIndex: Int { page == .months ? min(max(0, months.count - 1), Int(progress * Double(months.count))) : 0 }
+    private var backingTrack: ListeningTrack? {
+        if page == .months && months.indices.contains(monthIndex) { return months[monthIndex].track }
+        return recap?.soundtrack(for: page)
+    }
+    private var duration: Double {
+        switch page {
+        case .months: return Double(months.count) * 5
+        case .welcome: return 14
+        case .finish: return 16
+        case .artist, .track, .tracks, .artists: return 11
+        default: return 9
+        }
+    }
+    private var playlist: [Int] {
+        guard let recap, page != .goodbye, recap.story != nil || page != .intro else { return [] }
+        var result: [Int] = []
+        for p in pages.dropFirst(index) {
+            let tracks = recap.story.map { recap.storyMusic(p, $0) } ?? [recap.soundtrack(for: p)].compactMap { $0 }
+            for track in tracks.dropFirst(p == page ? monthIndex : 0) where !result.contains(track.trackId) {
+                result.append(track.trackId)
+                if result.count == 4 { return result }
+            }
+        }
+        return result
+    }
 
     var body: some View {
         ZStack {
             GeometryReader { background in
                 let origin = background.frame(in: .named(RecapCoverLayout.coordinateSpace)).origin
                 MusicMist(colors: mistColors, animate: true, style: .recap,
-                          audioActive: page != .intro && page != .finish && !muted,
+                          audioActive: !muted && !paused && !holding,
                           cover: { mistCover(at: $0, origin: origin) }) { active in
-                    clipLight.read(from: active ? audio : nil)
+                    clipLight.envelope = soundtrack.envelope
+                    return clipLight.read(from: active ? soundtrack.current : nil)
                 }
             }
             .ignoresSafeArea()
 
-            if page == .time, let artist = backingTrack?.artist {
+            if (page == .time || page == .months), let artist = backingTrack?.artist {
                 RecapArtistBackdrop(artist: artist)
                     .ignoresSafeArea()
                     .transition(.opacity)
@@ -261,12 +297,12 @@ struct YearRecapView: View {
                                 }
                             })
                         .simultaneousGesture(SpatialTapGesture().onEnded { value in
-                            guard page != .intro, page != .finish else { return }
+                            guard page != .intro, page != .finish, page != .goodbye else { return }
                             if value.location.x < geometry.size.width * 0.24 { move(-1) }
                             if value.location.x > geometry.size.width * 0.76 { move(1) }
                         })
                     }
-                    if page != .intro && page != .finish { footer }
+                    if page != .intro && page != .goodbye && (page != .finish || recap.story != nil) { footer }
                 } else if error {
                     Spacer()
                     Text("Итоги сейчас недоступны")
@@ -283,6 +319,11 @@ struct YearRecapView: View {
             .frame(maxWidth: 560)
             .zIndex(3)
         }
+        .sheet(item: $poster, onDismiss: {
+            if resumeStory { paused = false; updateAudio() }
+        }) { item in
+            RecapShareSheet(image: item.image)
+        }
         .coordinateSpace(name: RecapCoverLayout.coordinateSpace)
         .onPreferenceChange(RecapCoverLayoutKey.self) { layout in
             coverLayout = layout
@@ -295,7 +336,16 @@ struct YearRecapView: View {
             if restoreMusic { player.pause() }
             await load()
         }
-        .task(id: page) { await fetchAudio() }
+        .task(id: playlist) {
+            updateAudio()
+            soundtrack.plan(playlist, ending: page == .goodbye || (page == .finish && recap?.story == nil), api: app.api)
+        }
+        .task {
+            while !Task.isCancelled {
+                soundtrack.tick()
+                do { try await Task.sleep(nanoseconds: 33_333_333) } catch { return }
+            }
+        }
         .task(id: coverFlight) {
             guard let flight = coverFlight else { return }
             do { try await Task.sleep(nanoseconds: UInt64(RecapCoverFlight.duration * 1_000_000_000)) }
@@ -311,27 +361,21 @@ struct YearRecapView: View {
         .task(id: index) {
             while !Task.isCancelled {
                 do { try await Task.sleep(nanoseconds: 100_000_000) } catch { return }
-                guard page != .intro && page != .finish, !paused, !holding, scene == .active else { continue }
-                if let audio, audio.duration > 0 {
-                    let remaining = audio.duration - audio.currentTime
-                    if audio.isPlaying, remaining <= 1, !fadingTail {
-                        fadingTail = true
-                        audio.setVolume(0, fadeDuration: max(0, remaining))
-                    }
-                    progress = audio.isPlaying ? audio.currentTime / audio.duration : 1
-                } else if !loadingClip || muted {
-                    progress += 0.1 / 16
-                }
+                guard page != .intro, page != .goodbye, page != .finish || recap?.story != nil,
+                      !paused, !holding, scene == .active else { continue }
+                let nextProgress = progress + 0.1 / duration
+                if page == .months && !reduceMotion && Int(nextProgress * Double(months.count)) != monthIndex {
+                    withAnimation(.easeInOut(duration: 0.7)) { progress = nextProgress }
+                } else { progress = nextProgress }
                 if progress >= 1 { move(1); return }
             }
         }
-        .onChange(of: scene) { phase in
-            if phase != .active { outgoingAudio?.stop() }
-            updateAudio()
+        .onChange(of: scene) { _ in updateAudio() }
+        .onChange(of: monthIndex) { i in
+            if page == .months { mistColors = mistColors.moving(to: monthPalette(i)) }
         }
         .onDisappear {
-            audio?.stop()
-            outgoingAudio?.stop()
+            soundtrack.stop()
             if restoreMusic { player.resume() }
         }
     }
@@ -360,12 +404,10 @@ struct YearRecapView: View {
                 Spacer()
                 Button {
                     muted.toggle()
-                    if muted { outgoingAudio?.setVolume(0, fadeDuration: 0.1) }
                     updateAudio()
                 } label: { Image(systemName: muted ? "speaker.slash.fill" : "speaker.wave.2.fill").frame(width: 44, height: 44) }
                     .accessibilityLabel(muted ? "Включить звук" : "Выключить звук")
                 Button {
-                    fadeOutAudio()
                     dismiss()
                 } label: { Image(systemName: "xmark").frame(width: 44, height: 44) }
                     .accessibilityLabel("Закрыть итоги")
@@ -412,7 +454,7 @@ struct YearRecapView: View {
                         .accessibilityAddTraits(.isHeader)
                 }
                 .recapReveal(delay: 0.08)
-                Text("У каждого года есть своё звучание")
+                Text(recap.story == nil ? "У каждого года есть своё звучание" : "Я хотел сделать место, где всегда звучит любимая музыка. А потом здесь появились вы.")
                     .font(.title3)
                     .foregroundStyle(Theme.cream.opacity(0.86))
                     .recapReveal(delay: 0.12)
@@ -487,9 +529,9 @@ struct YearRecapView: View {
                             if rank != ranked.first?.offset { rowDivider }
                             rankedRow(rank + 1, title: item.title, subtitle: item.artist,
                                       trackId: item.trackId, count: item.count,
-                                      artworkDelay: 0.12 + Double(rank) * 0.1,
+                                      artworkDelay: 0.12 + Double(ranked.count - rank - 1) * 0.2,
                                       sharedCover: item.trackId == recap.trackOfYear?.trackId)
-                                .recapReveal(delay: 0.08 + Double(rank) * 0.085, rise: rank == 0 ? 0 : 17)
+                                .recapReveal(delay: 0.08 + Double(ranked.count - rank - 1) * 0.2, rise: rank == 0 ? 0 : 17)
                         }
                     }
                     .modifier(RecapGlass(radius: 22))
@@ -532,6 +574,8 @@ struct YearRecapView: View {
                 }
             case .finish:
                 summary(recap, height: height)
+            default:
+                if let story = recap.story { storyCard(story, side: featureSide) }
             }
             Spacer(minLength: 8)
         }
@@ -654,7 +698,7 @@ struct YearRecapView: View {
             if !recap.chart.isEmpty {
                 Button("Слушать плейлист года") {
                     restoreMusic = false
-                    outgoingAudio?.stop()
+                    soundtrack.stop()
                     player.play(["track_ids": recap.chart.map(\.trackId), "name": "Твой \(recap.year)"])
                     dismiss()
                 }
@@ -662,17 +706,35 @@ struct YearRecapView: View {
                 .recapReveal(delay: 0.22)
             }
             if hasTime || track != nil || artist != nil {
-                SwiftUI.ShareLink(item: shareText) {
-                    Label("Поделиться итогами", systemImage: "square.and.arrow.up")
-                        .font(.subheadline.weight(.semibold))
-                        .frame(minHeight: 44)
+                if let story = recap.story {
+                    if let character = story.character { Text(character.name).font(.title3.bold()) }
+                    if !story.album.isEmpty { Text("Альбом года — \(story.album)").lineLimit(2) }
+                    Text("Разных треков · \(story.tracks)").font(.subheadline)
+                    Button {
+                        let renderer = ImageRenderer(content: RecapPoster(recap: recap))
+                        renderer.scale = 3
+                        guard let image = renderer.uiImage else { return }
+                        resumeStory = !paused
+                        paused = true
+                        updateAudio()
+                        poster = ShareItem(image: image)
+                    } label: {
+                        Label("Сохранить или поделиться", systemImage: "square.and.arrow.up")
+                            .font(.headline).frame(minHeight: 44)
+                    }
+                } else {
+                    SwiftUI.ShareLink(item: shareText) {
+                        Label("Поделиться итогами", systemImage: "square.and.arrow.up")
+                            .font(.subheadline.weight(.semibold))
+                            .frame(minHeight: 44)
+                    }
+                    .recapReveal(delay: 0.27)
                 }
-                .recapReveal(delay: 0.27)
             }
             if recap.pages.count == 2 {
                 Text("Пока мало данных для итогов года.").foregroundStyle(Theme.cream.opacity(0.79))
             }
-            Button("Смотреть снова") { select(0) }
+            Button("Смотреть снова") { paused = false; select(0) }
                 .font(.subheadline.weight(.semibold))
                 .frame(minHeight: 44)
                 .recapReveal(delay: 0.32)
@@ -735,14 +797,15 @@ struct YearRecapView: View {
         }
         coverFlight = nil
         coverLightAt = now.addingTimeInterval(0.24)
-        fadeOutAudio()
         holding = false
-        loadingClip = recap?.soundtrack(for: next) != nil
+        if next == .goodbye || next == .intro { paused = false }
+        updateAudio()
+        if [RecapPage.first, .track, .artist, .surprise, .goodbye].contains(next) { UIImpactFeedbackGenerator(style: .soft).impactOccurred() }
         direction = newIndex > index ? 1 : -1
-        mistColors = mistColors.moving(to: next.palette)
+        mistColors = mistColors.moving(to: next == .months ? monthPalette(0) : next == .clock ? clockPalette : next.palette)
         withAnimation(.easeInOut(duration: reduceMotion ? 0.18 : 0.42)) {
             index = newIndex
-            progress = next == .finish ? 1 : 0
+            progress = next == .goodbye || (next == .finish && recap?.story == nil) ? 1 : 0
         }
         startCoverFlight(in: coverLayout)
     }
@@ -791,74 +854,21 @@ struct YearRecapView: View {
         )
     }
 
-    private func fadeOutAudio() {
-        guard let previous = audio else { return }
-        audio = nil
-        clipLight.envelope = nil
-        fadingTail = false
-        guard previous.isPlaying else {
-            previous.stop()
-            return
-        }
-        outgoingAudio?.stop()
-        outgoingAudio = previous
-        previous.setVolume(0, fadeDuration: 0.25)
-        Task { @MainActor in
-            try? await Task.sleep(nanoseconds: 260_000_000)
-            previous.stop()
-            if outgoingAudio === previous { outgoingAudio = nil }
-        }
-    }
-
-    private func fetchAudio() async {
-        guard !Task.isCancelled, let id = backingTrack?.trackId else { return }
-        loadingClip = true
-        defer { if !Task.isCancelled { loadingClip = false } }
-        do {
-            var clip: CachedRecapClip
-            if let cached = clips[id] {
-                clip = cached
-            } else {
-                let response: RecapClip = try await app.api.get("/api/year-recap/clips/\(id)")
-                clip = CachedRecapClip(audio: response.audio)
-            }
-            try Task.checkCancellation()
-            clips[id] = clip
-            let playback = try AVAudioPlayer(data: clip.audio)
-            playback.prepareToPlay()
-            playback.currentTime = progress * playback.duration
-            clipLight.envelope = clip.envelope
-            audio = playback
-            updateAudio()
-
-            loadingClip = false
-            if clip.envelope == nil {
-                let data = clip.audio
-                let envelope = await Task.detached(priority: .utility) { RecapLightEnvelope.decode(mp3: data) }.value
-                guard !Task.isCancelled, audio === playback else { return }
-                clip.envelope = envelope
-                clips[id] = clip
-                clipLight.envelope = envelope
-            }
-        } catch { }
-    }
-
     private func updateAudio() {
-        guard let audio else { return }
-        if paused || holding || scene != .active || page == .intro || page == .finish {
-            audio.pause()
-        } else if !audio.isPlaying {
-            fadingTail = false
-            audio.volume = 0
-            if audio.play() {
-                let remaining = audio.duration - audio.currentTime
-                audio.setVolume(muted ? 0 : 1, fadeDuration: min(0.45, remaining * 0.25))
-            } else {
-                self.audio = nil
-                clipLight.envelope = nil
-            }
-        } else if !fadingTail || muted {
-            audio.setVolume(muted ? 0 : 1, fadeDuration: 0.28)
+        soundtrack.update(paused: paused || holding || scene != .active, muted: muted)
+    }
+
+    private func monthPalette(_ i: Int) -> MistPalette {
+        let hue = Double(i % 5) * 0.19
+        return MistPalette(primary: hue, secondary: hue + 0.16)
+    }
+
+    private var clockPalette: MistPalette {
+        switch recap?.story?.peak ?? 0 {
+        case 6..<12: return MistPalette(primary: 0.12, secondary: 0.04)
+        case 12..<18: return MistPalette(primary: 0.52, secondary: 0.37)
+        case 18..<24: return MistPalette(primary: 0.04, secondary: 0.86)
+        default: return .init(primary: 0.66, secondary: 0.75)
         }
     }
 }
@@ -1042,5 +1052,191 @@ private final class RecapClipLighting {
             levels = levels.easing(toward: PlaybackAudioLevels(), elapsed: elapsed)
         }
         return MusicMist.Light(glow: CGFloat(levels.level), accent: CGFloat(levels.bass))
+    }
+}
+
+private extension YearRecapView {
+    func headline(_ text: String) -> some View {
+        Text(text).font(.display(36)).lineLimit(3).minimumScaleFactor(0.7)
+            .accessibilityAddTraits(.isHeader).recapReveal()
+    }
+
+    func detail(_ text: String, delay: Double = 0.32) -> some View {
+        Text(text).font(.title3).foregroundStyle(Theme.cream.opacity(0.88))
+            .fixedSize(horizontal: false, vertical: true).recapReveal(delay: delay)
+    }
+
+    func number(_ n: Int, caption: String) -> some View {
+        VStack(spacing: 4) {
+            RecapCount(value: n).font(.display(68)).monospacedDigit()
+                .lineLimit(1).minimumScaleFactor(0.55).foregroundStyle(page.accent)
+            Text(caption).font(.headline)
+        }.recapReveal(delay: 0.12, scale: 0.9)
+    }
+
+    func storyCover(_ track: ListeningTrack, side: CGFloat, artist: Bool = false) -> some View {
+        ArtworkView(trackId: track.trackId, size: 640, fallback: track.title, cornerRadius: 24,
+                    photo: artist ? photos.url(for: track.artist, width: 640, api: app.api) : nil)
+            .frame(width: min(224, side))
+            .recapCoverFrame(for: page)
+            .modifier(RecapFeatureFrame(accent: page.accent))
+            .modifier(RecapCoverDrift())
+            .modifier(RecapCoverEntrance())
+    }
+
+    @ViewBuilder
+    func storyCard(_ s: RecapStory, side: CGFloat) -> some View {
+        switch page {
+        case .welcome:
+            if let c = s.together {
+                headline("С \(RecapStory.date(c.since, year: true))\nмы здесь вместе")
+                number(c.plays, caption: "прослушиваний в Musik")
+                detail("За это время у нас набралось \(c.hours.formatted()) ч музыки и \(c.tracks.formatted()) разных треков.", delay: 1)
+            } else {
+                headline("Теперь у каждого здесь своя музыка")
+            }
+            detail("Кажется, получилось что-то своё.", delay: 2)
+            Text("А теперь — о тебе.").font(.title.bold()).recapReveal(delay: 3)
+        case .first, .surprise, .secondChance, .companion:
+            if let t = backingTrack {
+                headline(songHeading)
+                storyCover(t, side: side)
+                Text(t.title).font(.title.bold()).lineLimit(2).minimumScaleFactor(0.7).recapReveal(delay: 0.15)
+                Text(t.artist).font(.headline).foregroundStyle(page.accent).recapReveal(delay: 0.22)
+                songMessage(s, track: t)
+            }
+        case .world:
+            headline("Твой музыкальный мир")
+            coverWall(s)
+            number(s.tracks, caption: "разных треков")
+            detail("Исполнителей — \(s.artists.formatted()). Треков, которые ты включал снова, — \(s.tracks - s.singles).")
+        case .streak:
+            headline("Ни дня без музыки")
+            RecapCalendar(story: s, accent: page.accent)
+            number(s.streak, caption: "дней подряд")
+            if let end = s.days.firstIndex(of: s.streakEnd), end + 1 >= s.streak {
+                detail("С \(RecapStory.date(s.days[end+1-s.streak])) по \(RecapStory.date(s.streakEnd)) музыка звучала каждый день.")
+            }
+        case .clock:
+            headline("Твоё время")
+            Text(String(format: "%02d:00", s.peak)).font(.display(76)).monospacedDigit().recapReveal(delay: 0.1)
+            RecapHours(story: s, accent: page.accent)
+            detail("Чаще всего ты включал музыку в этот час. Доля прослушиваний \(s.daypart.name) — \(s.daypart.percentage)%.")
+            Text("Время московское").font(.caption).opacity(0.7)
+        case .day:
+            headline("Самый музыкальный день")
+            if let track = s.dayTrack { storyCover(track, side: side * 0.72) }
+            Text(RecapStory.date(s.bestDay)).font(.display(43)).foregroundStyle(page.accent).recapReveal(delay: 0.12)
+            detail("\(s.daySeconds / 3600) ч \(s.daySeconds / 60 % 60) мин музыки · \(s.dayPlays) прослушиваний")
+            detail("Помнишь, что было в тот день?", delay: 1.4)
+        case .pulse:
+            headline("Твой музыкальный пульс")
+            TimelineView(.animation(minimumInterval: 1/30, paused: reduceMotion || paused || holding)) { frame in
+                let beat = frame.date.timeIntervalSinceReferenceDate * Double(s.tempo) / 60
+                let phase = reduceMotion ? 0 : beat - floor(beat)
+                ZStack {
+                    ForEach(0..<4) { n in
+                        Circle().stroke(page.accent.opacity(0.55 - Double(n)*0.1), lineWidth: 2)
+                            .scaleEffect(0.63 + 0.1 * Double(n) + 0.06 * exp(-6 * phase))
+                    }
+                    number(s.tempo, caption: "BPM")
+                }.frame(width: min(side, 260), height: min(side, 260))
+            }
+            detail("Это медианный темп твоей музыки, в ударах в минуту.")
+            if let minor = s.minorPercent { detail("Минор звучал в \(minor)% прослушиваний с известным ладом.", delay: 1) }
+        case .dna:
+            headline("Твоя музыкальная ДНК")
+            ForEach(Array((s.genres ?? []).enumerated()), id: \.offset) { i, name in
+                Text(name).font(.display(35)).lineLimit(2).minimumScaleFactor(0.6)
+                    .padding(16).frame(maxWidth: .infinity)
+                    .background(Capsule().fill(Color(hue: 0.51 + Double(i)*0.14, saturation: 0.7, brightness: 0.84).opacity(0.36)))
+                    .rotationEffect(.degrees(reduceMotion ? 0 : Double(i-1)*4))
+                    .recapReveal(delay: 0.22 * Double(i))
+            }
+            detail("Эти жанры встречались чаще всего среди треков с жанровыми тегами.")
+            if let t = s.typical { detail("Ближе всего к твоему привычному звучанию — «\(t.title)».", delay: 1) }
+        case .character:
+            if let c = s.character {
+                Text("Твой музыкальный характер").font(.headline).foregroundStyle(page.accent)
+                coverFan(recap?.chart ?? [], side: min(92, side * 0.4))
+                headline(c.name)
+                detail(c.reason)
+            }
+        case .discoveries:
+            headline("Нашли вместе")
+            coverFan(s.radio ?? [], side: min(95, side * 0.4))
+            number(s.discoveries, caption: "из радио в избранное")
+            detail("Эти треки впервые прозвучали у тебя в радио Musik, а потом ты сохранил их.")
+            detail("Кажется, мы начинаем понимать друг друга.", delay: 1.4)
+        case .album:
+            Text("Твой альбом года").font(.headline).foregroundStyle(page.accent)
+            if let t = s.albumTrack { storyCover(t, side: side) }
+            headline(s.album)
+            detail(s.albumArtist)
+            detail("Прослушиваний — \(s.albumPlays) · разных треков — \(s.albumTracks)", delay: 0.6)
+        case .months:
+            Text("Кто звучал чаще всего").font(.headline)
+            if months.indices.contains(monthIndex) {
+                let m = months[monthIndex]
+                VStack(spacing: 18) {
+                    if (1...12).contains(m.month) {
+                        Text(RecapStory.monthNames[m.month-1]).font(.title2.bold()).foregroundStyle(page.accent)
+                    }
+                    storyCover(m.track, side: side, artist: true)
+                    headline(m.track.artist)
+                    Text("Прослушиваний · \(m.plays)").font(.headline)
+                }.id(monthIndex).transition(.opacity)
+                HStack {
+                    ForEach(months.indices, id: \.self) { i in
+                        Circle().fill(i == monthIndex ? page.accent : .white.opacity(0.24)).frame(width: 8, height: 8)
+                    }
+                }
+            }
+        case .goodbye:
+            Text("musik").font(.display(49)).foregroundStyle(page.accent).shadow(color: page.accent, radius: 25)
+            detail("Я начинал делать Musik для себя.", delay: 0.4)
+            detail("А в какой-то момент понял, что делаю его уже для нас.", delay: 1.8)
+            Text("И это, пожалуй, мой любимый итог года.").font(.title2.bold()).recapReveal(delay: 3.4)
+            Button("К моей карточке") { paused = true; move(-1) }.buttonStyle(PrimaryButtonStyle()).recapReveal(delay: 4)
+            Button("Смотреть снова") { paused = false; select(0) }.padding()
+        default: EmptyView()
+        }
+    }
+
+    var songHeading: String {
+        switch page {
+        case .first: return "Помнишь, с чего всё началось?"
+        case .surprise: return "Неожиданная любовь"
+        case .secondChance: return "Любовь не с первого раза"
+        default: return "Остался с тобой"
+        }
+    }
+
+    @ViewBuilder
+    func songMessage(_ s: RecapStory, track: ListeningTrack) -> some View {
+        switch page {
+        case .first:
+            detail("\(RecapStory.date(s.firstAt)), \(s.firstAt.suffix(5)) МСК. Первый трек в твоих итогах.")
+        case .surprise:
+            detail("По звучанию этот трек далеко от того, что ты слушаешь обычно. И всё же он тебе приглянулся.")
+            Text("Прослушиваний · \(track.count)").font(.headline)
+        case .secondChance:
+            detail("Поначалу ты переключал эту песню почти сразу. Потом дослушал до конца и добавил в избранное.")
+            Label("Пропусков до этого · \(s.skips)", systemImage: "heart.fill").foregroundStyle(page.accent).recapReveal(delay: 1.3)
+        default:
+            detail("Дней, когда звучала эта песня, — \(s.visits). Интересно, какие из них ты помнишь?")
+        }
+    }
+
+    func coverWall(_ s: RecapStory) -> some View {
+        var seen = Set<Int>()
+        let pool = (recap?.chart ?? []) + (s.radio ?? []) + months.map(\.track)
+        let covers = pool.filter { seen.insert($0.id).inserted }.prefix(12)
+        return LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 5), count: 4), spacing: 5) {
+            ForEach(Array(covers.enumerated()), id: \.offset) { i, t in
+                ArtworkView(trackId: t.id, size: 160, fallback: t.title, cornerRadius: 9)
+                    .recapReveal(delay: Double(i)*0.065, scale: 0.6)
+            }
+        }.frame(maxWidth: 312).rotationEffect(.degrees(reduceMotion ? 0 : -5))
     }
 }

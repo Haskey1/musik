@@ -23,8 +23,8 @@ struct RecapLightEnvelope: Sendable {
         let sampleRate = format.sampleRate
         guard sampleRate.isFinite, sampleRate >= 8_000, sampleRate <= 192_000,
               file.length > 0, format.channelCount > 0 else { return nil }
-        // The server previews are 16 seconds. Keep the buffer bounded even with older servers.
-        let capacity = AVAudioFrameCount(min(file.length, AVAudioFramePosition(sampleRate * 24)))
+        // Allow the full minute of a normalized mix excerpt, including MP3 padding.
+        let capacity = AVAudioFrameCount(min(file.length, AVAudioFramePosition(sampleRate * 61)))
         guard let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: capacity) else { return nil }
         try file.read(into: buffer)
         guard let pcm = buffer.floatChannelData, buffer.frameLength > 0 else { return nil }

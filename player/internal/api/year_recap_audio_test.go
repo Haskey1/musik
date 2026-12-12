@@ -39,4 +39,14 @@ func TestRecapClipCreatesOnePlayableCachedExcerpt(t *testing.T) {
 	if err != nil || len(decoded) < 15*16000 || len(decoded) > 17*16000 {
 		t.Fatalf("expected about 16 seconds of playable audio, got %d bytes: %v", len(decoded), err)
 	}
+	mix, err := recapAudio(context.Background(), cache, source, true)
+	if err != nil || bytes.Equal(mix, first) {
+		t.Fatalf("mix generation failed: %v", err)
+	}
+	decode := exec.Command(ffmpeg, "-nostdin", "-v", "error", "-i", "pipe:0", "-ac", "1", "-ar", "8000", "-f", "s16le", "pipe:1")
+	decode.Stdin = bytes.NewReader(mix)
+	audio, err := decode.Output()
+	if err != nil || len(audio) < 37*16000 || len(audio) > 39*16000 {
+		t.Fatalf("mix should retain full 38s, got %d: %v", len(audio), err)
+	}
 }

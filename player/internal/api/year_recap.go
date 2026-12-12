@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/torwin-job/musik/player/internal/db"
@@ -36,7 +37,50 @@ func (s *Server) handleRecapAvailability(w http.ResponseWriter, r *http.Request)
 	writeJSON(w, map[string]any{"available": s.recapAllowed(r), "year": recapYear})
 }
 
+// Profile-scoped, bounded snapshot of eligible clips. Avoid re-running the
+// annual queries for every preload. The normal route access check still runs.
+type recapClipAccess struct {
+	sync.Mutex
+	entries map[string]clipSet
+}
+type clipSet struct {
+	until time.Time
+	ids   map[int64]bool
+}
+
+func (a *recapClipAccess) contains(profile string, id int64) bool {
+	if a == nil {
+		return false
+	}
+	a.Lock()
+	defer a.Unlock()
+	v := a.entries[profile]
+	return time.Now().Before(v.until) && v.ids[id]
+}
+func (a *recapClipAccess) remember(profile string, r yearRecap) {
+	if a == nil {
+		return
+	}
+	a.Lock()
+	defer a.Unlock()
+	if a.entries == nil || len(a.entries) >= 512 {
+		a.entries = map[string]clipSet{}
+	}
+	ids := map[int64]bool{}
+	for _, t := range r.Stats.Tracks {
+		ids[t.TrackID] = true
+	}
+	if r.ArtistTrack != nil {
+		ids[r.ArtistTrack.TrackID] = true
+	}
+	for _, t := range r.Story.Clips() {
+		ids[t.TrackID] = true
+	}
+	a.entries[profile] = clipSet{time.Now().Add(10 * time.Minute), ids}
+}
+
 type yearRecap struct {
+	Story       *db.RecapStory     `json:"story,omitempty"`
 	Year        int                `json:"year"`
 	Stats       db.ListeningPeriod `json:"stats"`
 	ArtistTrack *db.ListeningTrack `json:"artist_track"`
@@ -52,7 +96,28 @@ func (s *Server) loadRecap() (yearRecap, error) {
 		}
 	}
 	stats, track, err := s.Store.YearRecapStats(from, until, exclusion)
-	return yearRecap{Year: recapYear, Stats: stats, ArtistTrack: track}, err
+	r := yearRecap{Year: recapYear, Stats: stats, ArtistTrack: track}
+	if err != nil {
+		return r, err
+	}
+	if stats.Plays > 0 {
+		var vector func(int64) []float32
+		if s.Idx != nil {
+			vector = s.Idx.VectorForTrack
+		}
+		r.Story, err = s.Store.RecapStory(from, until, exclusion, vector)
+		if err != nil {
+			return r, err
+		}
+		if r.Story != nil {
+			r.Story.Together, err = s.Store.RecapCommunity(until, exclusion)
+			if err != nil {
+				return r, err
+			}
+		}
+	}
+	s.recapAccess.remember(s.Store.ProfileID, r)
+	return r, nil
 }
 
 func (s *Server) handleYearRecap(w http.ResponseWriter, r *http.Request) {
@@ -80,16 +145,13 @@ func (s *Server) handleRecapClip(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 404, "not_found", "not found")
 		return
 	}
-	recap, err := s.loadRecap()
-	if err != nil {
-		writeErr(w, 500, "recap", "recap unavailable")
-		return
+	if !s.recapAccess.contains(s.Store.ProfileID, id) {
+		if _, err := s.loadRecap(); err != nil {
+			writeErr(w, 500, "recap", "recap unavailable")
+			return
+		}
 	}
-	allowed := recap.ArtistTrack != nil && recap.ArtistTrack.TrackID == id
-	for _, track := range recap.Stats.Tracks {
-		allowed = allowed || track.TrackID == id
-	}
-	if !allowed {
+	if !s.recapAccess.contains(s.Store.ProfileID, id) {
 		writeErr(w, 404, "not_found", "not found")
 		return
 	}
@@ -98,7 +160,7 @@ func (s *Server) handleRecapClip(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 404, "not_found", "not found")
 		return
 	}
-	clip, err := recapClip(r.Context(), filepath.Join(s.Cfg.DataRoot(), "cache", "year-recap"), path)
+	clip, err := recapAudio(r.Context(), filepath.Join(s.Cfg.DataRoot(), "cache", "year-recap"), path, r.URL.Query().Get("mix") == "1")
 	if err != nil {
 		writeErr(w, 500, "recap_audio", "recap audio unavailable")
 		return

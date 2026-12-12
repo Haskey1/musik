@@ -34,6 +34,7 @@ type Server struct {
 	Auth   *auth.Gate
 	multi  *multiUserState
 
+	recapAccess  *recapClipAccess
 	listeners    *atomic.Int32
 	loginLimiter *auth.LoginLimiter
 	latency      *latencyRecorder
@@ -255,6 +256,7 @@ func New(cfg config.Config, store *db.Store, idx *index.Index, tp *taste.Profile
 		Static:       staticFS,
 		HTTP:         &http.Client{Timeout: 30 * time.Second},
 		Auth:         gate,
+		recapAccess:  &recapClipAccess{},
 		listeners:    &atomic.Int32{},
 		loginLimiter: auth.NewLoginLimiter(5, time.Minute),
 		latency:      newLatencyRecorder(),

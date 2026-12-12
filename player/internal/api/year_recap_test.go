@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/torwin-job/musik/player/internal/config"
+	"github.com/torwin-job/musik/player/internal/db"
 )
 
 func TestRecapOwnerAndTelegramRollout(t *testing.T) {
@@ -56,4 +57,13 @@ func TestRecapOwnerAndTelegramRollout(t *testing.T) {
 	restarted.recapBotReply(update, 123)
 	assertAccess(other, false)
 	assertAccess(owner, true)
+}
+
+func TestRecapClipScope(t *testing.T) {
+	a := &recapClipAccess{}
+	a.remember("A", yearRecap{Story: &db.RecapStory{First: &db.ListeningTrack{TrackID: 11}, Months: []db.RecapMonth{{Track: db.ListeningTrack{TrackID: 12}}}}})
+	a.remember("B", yearRecap{Stats: db.ListeningPeriod{Tracks: []db.ListeningTrack{{TrackID: 13}}}})
+	if !a.contains("A", 11) || !a.contains("A", 12) || a.contains("B", 11) || a.contains("A", 13) || !a.contains("B", 13) {
+		t.Fatal("clip set not isolated")
+	}
 }

@@ -212,6 +212,18 @@ func (idx *Index) RowOf(id int64) (int, bool) {
 	return r, ok
 }
 
+// VectorForTrack resolves the ID and copies the vector under one read lock.
+// A catalog refresh can reorder rows between separate RowOf and Vector calls.
+func (idx *Index) VectorForTrack(id int64) []float32 {
+	idx.mu.RLock()
+	defer idx.mu.RUnlock()
+	row, ok := idx.idRow[id]
+	if !ok {
+		return nil
+	}
+	return append([]float32(nil), idx.Matrix[row*idx.D:(row+1)*idx.D]...)
+}
+
 func (idx *Index) Vector(row int) []float32 {
 	idx.mu.RLock()
 	defer idx.mu.RUnlock()

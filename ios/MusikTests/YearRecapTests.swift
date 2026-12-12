@@ -95,4 +95,38 @@ final class YearRecapTests: XCTestCase {
         XCTAssertEqual(recap.pages, [.intro, .finish])
         XCTAssertEqual(recap.chart.map(\.trackId), [2])
     }
+
+    func testNewStoryDecodesAndKeepsOneSoundtrackAcrossHabitCards() throws {
+        let data = Data("""
+        {"year":2026,"stats":{"listened_seconds":1234,"plays":32,"finish_rate":0.8,
+          "tracks":[{"track_id":2,"title":"Title","artist":"Artist","count":3}],"artists":[]},
+          "story":{"first":{"track_id":2,"title":"Title","artist":"Artist","count":3},
+          "first_at":"2026-10-19 19:45","plays":30,"tracks":22,"artists":18,"singles":17,
+          "days":["2026-10-19","2026-10-20","2026-10-21"],"streak":3,"streak_end":"2026-10-21",
+          "hours":[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,10,20,0,0,0,0],
+          "best_day":"2026-10-20","day_seconds":600,"day_plays":12,"tempo":120,
+          "skips":0,"visits":0,"discoveries":0,"album":"","album_artist":"","album_plays":0,"album_tracks":0}}
+        """.utf8)
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        let recap = try decoder.decode(RecapPayload.self, from: data)
+        XCTAssertEqual(recap.pages, [.intro, .welcome, .first, .time, .world, .streak, .clock, .day, .pulse,
+                                      .character, .track, .finish, .goodbye])
+        XCTAssertEqual(recap.story?.character?.name, "Исследователь")
+        XCTAssertEqual(recap.story?.peak, 19)
+        XCTAssertEqual(recap.story?.daypart.percentage, 100)
+        XCTAssertEqual(recap.soundtrack(for: .time)?.trackId, 2)
+        XCTAssertEqual(recap.soundtrack(for: .clock)?.trackId, 2)
+        XCTAssertNil(recap.soundtrack(for: .goodbye))
+    }
+
+    @MainActor
+    func testEqualPowerBlend() {
+        for step in 0...100 {
+            let pair = RecapSoundtrack.levels(Double(step) / 100)
+            XCTAssertEqual(pair.incoming * pair.incoming + pair.outgoing * pair.outgoing, 1, accuracy: 0.0001)
+        }
+        XCTAssertEqual(RecapSoundtrack.levels(0).incoming, 0)
+        XCTAssertEqual(RecapSoundtrack.levels(1).outgoing, 0, accuracy: 0.0001)
+    }
 }

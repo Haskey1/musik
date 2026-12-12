@@ -108,6 +108,13 @@ func TestYearRecapStats(t *testing.T) {
 	if err != nil || got.Plays != 5 || got.ListenedSeconds != 115 || len(got.Tracks) != 2 || len(got.Artists) != 2 || got.Artists[0].Artist != "A" || got.Artists[0].Count != 2 || track == nil || track.TrackID != 2 || track.Count != 2 {
 		t.Fatalf("recap=%+v clip=%+v err=%v", got, track, err)
 	}
+	story, err := s.RecapStory(from, until, ex, nil)
+	if err != nil || story == nil || story.Plays != 3 || story.Tracks != 2 || story.First.TrackID != 4 || story.Streak != 2 || story.DayPlays != 2 || story.FirstAt != "2026-01-31 23:59" {
+		t.Fatalf("story=%+v err=%v", story, err)
+	}
+	if c, err := s.RecapCommunity(until, ex); err != nil || c != nil {
+		t.Fatalf("community=%+v err=%v", c, err)
+	}
 	ex.ProfileID = "unrelated"
 	got, _, err = s.YearRecapStats(from, until, ex)
 	if err != nil || got.Plays != 7 || len(got.Artists) != 3 || got.Artists[0].Count != 3 {

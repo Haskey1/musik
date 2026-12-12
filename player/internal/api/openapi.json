@@ -475,7 +475,7 @@
       ],
       "responses": {
         "200": {
-          "description": "Profile listening totals, top tracks, top artists and the top artist’s most played track."
+          "description": "Profile listening totals, top tracks, top artists, artist_track and optional story with listening habits, featured tracks, sound profile, monthly leaders and aggregate community totals."
         },
         "404": {
           "description": "Recap or track unavailable."
@@ -498,6 +498,12 @@
         }
       },
       "parameters": [
+        {
+          "name": "mix",
+          "in": "query",
+          "description": "Use 1 for a loudness-normalized excerpt up to 60 seconds for client crossfades. Default excerpts last up to 16 seconds.",
+          "schema": { "type": "integer", "enum": [0, 1], "default": 0 }
+        },
         {
           "name": "id",
           "in": "path",

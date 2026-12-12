@@ -39,10 +39,29 @@ type RecapExclusion struct {
 // YearRecapStats removes test plays from the entire recap. Brief starts still
 // contribute listening time but cannot determine any chart or its audio clips.
 func (s *Store) YearRecapStats(from, until time.Time, exclude RecapExclusion) (ListeningPeriod, *ListeningTrack, error) {
+	plays, args := s.recapQuery(from, until, exclude, false)
+	stats, err := s.listeningStats(plays, args)
+	if err != nil || len(stats.Artists) == 0 {
+		return stats, nil, err
+	}
+	track, err := s.listeningArtistTrack(plays, args, stats.Artists[0].Artist)
+	return stats, track, err
+}
+
+func (s *Store) recapQuery(from, until time.Time, exclude RecapExclusion, community bool) (string, []any) {
 	plays := listeningPeriodPlays
 	args := listeningPeriodArgs(s.ProfileID, from, until)
-	if exclude.ProfileID != "" && (exclude.ProfileID == "*" || exclude.ProfileID == s.ProfileID) && !exclude.Before.IsZero() && len(exclude.Artists) > 0 {
-		plays += `, filtered AS (SELECT p.* FROM period p WHERE
+	if community {
+		plays = periodStart + `profile_id IN (SELECT id FROM profiles WHERE deleted_at IS NULL)` + periodEnd
+		args = args[1:]
+	}
+	if exclude.ProfileID != "" && (community || exclude.ProfileID == "*" || exclude.ProfileID == s.ProfileID) && !exclude.Before.IsZero() && len(exclude.Artists) > 0 {
+		plays += `, filtered AS (SELECT p.* FROM period p WHERE `
+		if community && exclude.ProfileID != "*" {
+			plays += `p.profile_id<>? OR `
+			args = append(args, exclude.ProfileID)
+		}
+		plays += `
             REPLACE(p.started_at,' ','T') >= ? OR NOT EXISTS (
                 SELECT 1 FROM tracks t WHERE t.id=p.track_id AND t.artist IN (` +
 			strings.TrimSuffix(strings.Repeat("?,", len(exclude.Artists)), ",") + `))) `
@@ -54,12 +73,7 @@ func (s *Store) YearRecapStats(from, until time.Time, exclude RecapExclusion) (L
 		plays += `, filtered AS (SELECT * FROM period) `
 	}
 	plays += `, ranked AS (SELECT * FROM filtered WHERE seconds>=30 OR short_done=1) `
-	stats, err := s.listeningStats(plays, args)
-	if err != nil || len(stats.Artists) == 0 {
-		return stats, nil, err
-	}
-	track, err := s.listeningArtistTrack(plays, args, stats.Artists[0].Artist)
-	return stats, track, err
+	return plays, args
 }
 
 func (s *Store) listeningStats(plays string, args []any) (ListeningPeriod, error) {
@@ -95,17 +109,22 @@ func (s *Store) listeningStats(plays string, args []any) (ListeningPeriod, error
 	return out, err
 }
 
-const listeningPeriodPlays = `WITH events AS (
-        SELECT h.*,
+const listeningPeriodPlays = periodStart + `profile_id=?` + periodEnd
+
+const periodStart = `WITH events AS (
+        SELECT profile_id,track_id,session_id,impression_id,ts,action,duration_sec,listened_sec,reason,
             SUM(CASE WHEN action='track_start' THEN 1 ELSE 0 END) OVER (
-                PARTITION BY session_id, track_id ORDER BY ts, id
+                PARTITION BY profile_id, session_id, track_id ORDER BY ts, id
                 ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW
             ) AS run
         FROM listening_history h
-        WHERE profile_id=? AND COALESCE(source,'') != 'share'
+        WHERE `
+const periodEnd = ` AND COALESCE(source,'') != 'share'
           AND action IN ('track_start','progress','track_end','skip')
     ), plays AS (
-        SELECT track_id, MIN(ts) AS started_at,
+        SELECT profile_id,track_id, MIN(ts) AS started_at, MIN(impression_id) AS impression,
+            MAX(CASE WHEN action='skip' THEN 1 ELSE 0 END) AS skipped,
+            MAX(CASE WHEN reason='completed' OR (duration_sec>0 AND listened_sec>=duration_sec) THEN ts END) AS completed_at,
             MAX(CASE WHEN action IN ('track_start','track_end','skip') THEN 1 ELSE 0 END) AS started,
             MAX(CASE WHEN duration_sec > 0 AND duration_sec < 30 AND
                 (reason='completed' OR listened_sec >= duration_sec) THEN 1 ELSE 0 END) AS short_done,
@@ -114,7 +133,7 @@ const listeningPeriodPlays = `WITH events AS (
                 THEN 1 ELSE 0 END) AS finished,
             MAX(CASE WHEN listened_sec > 0 THEN listened_sec ELSE 0 END) AS seconds
         FROM events
-        GROUP BY track_id, COALESCE(NULLIF(impression_id,''),
+        GROUP BY profile_id,track_id, COALESCE(NULLIF(impression_id,''),
             'legacy:' || COALESCE(session_id,'') || ':' || CAST(run AS TEXT))
     ), period AS (
         SELECT * FROM plays WHERE started=1 AND REPLACE(started_at,' ','T') >= ? AND REPLACE(started_at,' ','T') < ?
