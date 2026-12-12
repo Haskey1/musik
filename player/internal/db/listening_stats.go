@@ -29,7 +29,7 @@ func (s *Store) ListeningPeriodStats(from, until time.Time) (ListeningPeriod, er
 	return s.listeningStats(listeningPeriodPlays+`, filtered AS (SELECT * FROM period), ranked AS (SELECT * FROM filtered) `, listeningPeriodArgs(s.ProfileID, from, until))
 }
 
-// RecapExclusion applies only to the named profile and exact artist credits.
+// RecapExclusion applies to exact artist credits in one profile or all profiles ("*").
 type RecapExclusion struct {
 	ProfileID string    `json:"profile_id"`
 	Before    time.Time `json:"before"`
@@ -41,7 +41,7 @@ type RecapExclusion struct {
 func (s *Store) YearRecapStats(from, until time.Time, exclude RecapExclusion) (ListeningPeriod, *ListeningTrack, error) {
 	plays := listeningPeriodPlays
 	args := listeningPeriodArgs(s.ProfileID, from, until)
-	if exclude.ProfileID != "" && exclude.ProfileID == s.ProfileID && !exclude.Before.IsZero() && len(exclude.Artists) > 0 {
+	if exclude.ProfileID != "" && (exclude.ProfileID == "*" || exclude.ProfileID == s.ProfileID) && !exclude.Before.IsZero() && len(exclude.Artists) > 0 {
 		plays += `, filtered AS (SELECT p.* FROM period p WHERE
             REPLACE(p.started_at,' ','T') >= ? OR NOT EXISTS (
                 SELECT 1 FROM tracks t WHERE t.id=p.track_id AND t.artist IN (` +

@@ -113,6 +113,13 @@ func TestYearRecapStats(t *testing.T) {
 	if err != nil || got.Plays != 7 || len(got.Artists) != 3 || got.Artists[0].Count != 3 {
 		t.Fatalf("unrelated=%+v err=%v", got, err)
 	}
+	for _, scope := range []string{"*", ""} {
+		ex.ProfileID = scope
+		got, _, err = s.YearRecapStats(from, until, ex)
+		if err != nil || (scope == "*" && got.Plays != 5) || (scope == "" && got.Plays != 7) {
+			t.Fatalf("scope %q: %+v err=%v", scope, got, err)
+		}
+	}
 	raw, err := s.ListeningPeriodStats(from, until)
 	if err != nil || raw.Plays != 7 || raw.Artists[0].Count != 5 {
 		t.Fatalf("ordinary stats=%+v err=%v", raw, err)
