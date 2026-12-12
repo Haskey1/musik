@@ -25,6 +25,8 @@ concurrency:
 
 jobs:
   test:
+    # Only an explicitly marked branch build can use device testing instead.
+    if: github.event_name != 'push' || github.ref_type != 'branch' || !contains(github.event.head_commit.message, '[ios-device-check]')
     runs-on: macos-26-intel
     timeout-minutes: 20
     defaults:

@@ -129,4 +129,28 @@ final class YearRecapTests: XCTestCase {
         XCTAssertEqual(RecapSoundtrack.levels(0).incoming, 0)
         XCTAssertEqual(RecapSoundtrack.levels(1).outgoing, 0, accuracy: 0.0001)
     }
+
+    func testHoldFreezesTimelineWithoutAdvancingOnResume() {
+        let start = Date(timeIntervalSinceReferenceDate: 100)
+        var clock = RecapClock(now: start)
+        clock.pause(true, at: start.addingTimeInterval(2))
+        XCTAssertEqual(clock.elapsed(start.addingTimeInterval(9)), 2)
+        clock.pause(false, at: start.addingTimeInterval(10))
+        XCTAssertEqual(clock.elapsed(start.addingTimeInterval(11)), 3)
+    }
+
+    @MainActor
+    func testMosaicSpreadsAcrossTheCardOverSeveralSeconds() {
+        XCTAssertEqual(RecapMosaic.arrival(x: 0, y: 0, radius: 5, time: 1), 1)
+        XCTAssertEqual(RecapMosaic.arrival(x: 3, y: 4, radius: 5, time: 5), 0)
+        XCTAssertEqual(RecapMosaic.arrival(x: 3, y: 4, radius: 5, time: 9), 1)
+    }
+
+    @MainActor
+    func testNextSongStaysBehindTheLeadDuringFirstQuarter() {
+        let blend = RecapSoundtrack.levels(0.25)
+        XCTAssertLessThan(blend.incoming, 0.34)
+        XCTAssertGreaterThan(blend.outgoing, 0.93)
+        XCTAssertEqual(RecapSoundtrack.levels(0.75).outgoing, blend.incoming, accuracy: 0.001)
+    }
 }

@@ -115,6 +115,7 @@ struct RecapCoverHandoff: ViewModifier {
 struct RecapCoverDrift: ViewModifier {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scene
+    @Environment(\.recapPaused) private var paused
 
     private static func phase(at date: Date) -> Double {
         date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 6.4) * 2 * .pi / 6.4
@@ -122,17 +123,17 @@ struct RecapCoverDrift: ViewModifier {
 
     static func offset(at date: Date) -> CGSize {
         let phase = phase(at: date)
-        return CGSize(width: 2 * sin(phase), height: 3.5 * cos(phase))
+        return CGSize(width: 4 * sin(phase), height: 6 * cos(phase))
     }
 
     func body(content: Content) -> some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 30, paused: reduceMotion || scene != .active)) { timeline in
+        TimelineView(.animation(minimumInterval: 1.0 / 30, paused: reduceMotion || paused || scene != .active)) { timeline in
             let amount: Double = reduceMotion ? 0 : 1
             let phase = Self.phase(at: timeline.date)
             let offset = Self.offset(at: timeline.date)
             content
-                .scaleEffect(1 + CGFloat(amount * 0.009 * (1 + sin(phase))))
-                .rotation3DEffect(.degrees(amount * 8 * sin(phase)),
+                .scaleEffect(1 + CGFloat(amount * 0.025 * (1 + sin(phase))))
+                .rotation3DEffect(.degrees(amount * 11 * sin(phase)),
                                   axis: (x: 0.16, y: 1, z: 0), perspective: 0.4)
                 .rotationEffect(.degrees(amount * 1.6 * cos(phase)))
                 .offset(reduceMotion ? .zero : offset)

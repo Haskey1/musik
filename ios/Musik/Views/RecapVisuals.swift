@@ -5,29 +5,38 @@ struct RecapHours: View {
     let story: RecapStory
     let accent: Color
     @Environment(\.accessibilityReduceMotion) private var reduced
-    @State private var entered = false
 
     var body: some View {
         VStack {
-            HStack(alignment: .bottom, spacing: 4) {
-                ForEach(story.hours.indices, id: \.self) { i in
-                    let ratio = CGFloat(story.hours[i]) / CGFloat(max(1, story.hours.max() ?? 1))
-                    Capsule().fill(i == story.peak ? accent : Theme.cream.opacity(0.44))
-                        .frame(height: 4 + (entered || reduced ? 130 * ratio : 0))
-                        .animation(reduced ? nil : .easeOut(duration: 0.6).delay(0.025 * Double(i)), value: entered)
-                }
-            }.frame(height: 134, alignment: .bottom)
+            RecapTimeline { time in
+                let cursor = Double(story.peak) * RecapClock.ramp(time / 4.5)
+                HStack(alignment: .bottom, spacing: 4) {
+                    ForEach(story.hours.indices, id: \.self) { i in
+                        bar(i, cursor: cursor, time: time)
+                    }
+                }.frame(height: 148, alignment: .bottom)
+            }
             HStack {
                 Text("00"); Spacer(); Text("06"); Spacer(); Text("12"); Spacer(); Text("18"); Spacer(); Text("24")
             }.font(.caption.monospacedDigit())
-        }.padding().accessibilityHidden(true).onAppear { entered = true }
+        }.padding().accessibilityHidden(true)
+    }
+
+    private func bar(_ i: Int, cursor: Double, time: Double) -> some View {
+        let ratio = Double(story.hours[i]) / Double(max(1, story.hours.max() ?? 1))
+        let rise = RecapClock.ramp((time - Double(i) * 0.088) / 0.72)
+        let highlight = max(0, 1 - abs(Double(i) - cursor) / 1.65)
+        let pulse = reduced ? 0 : 6 * (1 + sin(time * 3))
+        return Capsule().fill(i == story.peak ? accent : Theme.cream.opacity(0.36 + 0.58 * highlight))
+            .frame(height: 4 + rise * ratio * (128 + pulse * highlight))
+            .shadow(color: accent.opacity(0.75 * highlight), radius: 8)
     }
 }
 
 struct RecapCalendar: View {
     let story: RecapStory
     let accent: Color
-    @State private var entered = false
+    @State private var cached: [Int] = []
     @Environment(\.accessibilityReduceMotion) private var reduced
 
     // Monday through Sunday, with real gaps between listening days.
@@ -53,19 +62,23 @@ struct RecapCalendar: View {
     }
 
     var body: some View {
-        let days = cells
+        let days = cached
         let columns = days.count > 140 ? 21 : days.count > 70 ? 14 : 7
-        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 5), count: columns), spacing: 5) {
-            ForEach(days.indices, id: \.self) { i in
-                let color = days[i] == 2 ? accent : Theme.cream.opacity(days[i] == 1 ? 0.52 : 0.13)
-                RoundedRectangle(cornerRadius: 4).fill(color)
-                    .aspectRatio(1, contentMode: .fit)
-                    .opacity(days[i] < 0 ? 0 : (entered || reduced ? 1 : 0.08))
-                    .animation(reduced ? nil : .easeOut(duration: 0.3).delay(Double(i) / Double(days.count)), value: entered)
+        RecapTimeline { time in
+            let cursor = Double(days.count) * RecapClock.ramp(time / 5.2)
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 5), count: columns), spacing: 5) {
+                ForEach(days.indices, id: \.self) { i in
+                    let color = days[i] == 2 ? accent : Theme.cream.opacity(days[i] == 1 ? 0.52 : 0.13)
+                    let phase = RecapClock.ramp((cursor - Double(i)) / 2 + 0.5)
+                    RoundedRectangle(cornerRadius: 4).fill(color)
+                        .aspectRatio(1, contentMode: .fit)
+                        .opacity(days[i] < 0 ? 0 : (0.09 + 0.91 * phase))
+                        .scaleEffect(0.75 + 0.25 * phase + 0.38 * sin(.pi * phase))
+                }
             }
         }
         .frame(maxWidth: columns == 7 ? 194 : 308)
-        .onAppear { entered = true }
+        .onAppear { if cached.isEmpty { cached = cells } }
         .accessibilityHidden(true)
     }
 }

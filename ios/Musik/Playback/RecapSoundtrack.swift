@@ -18,7 +18,8 @@ final class RecapSoundtrack: ObservableObject {
     private(set) var current: AVAudioPlayer?
     private var tail: AVAudioPlayer?
     private var position = 1.0
-    private var duration = 3.0
+    static let transitionDuration = 2.45
+    private var duration = RecapSoundtrack.transitionDuration
     private var gain: Float = 1
     private var ending = false
     private var suspended = false
@@ -28,7 +29,9 @@ final class RecapSoundtrack: ObservableObject {
     var envelope: RecapLightEnvelope? { currentID.flatMap { clips[$0]?.envelope } }
 
     static func levels(_ progress: Double) -> (incoming: Float, outgoing: Float) {
-        let angle = max(0, min(1, progress)) * .pi / 2
+        // Keep full power, but spend less time with both vocals in front.
+        let x = max(0, min(1, progress))
+        let angle = (0.5 * x + 0.5 * x * x * (3 - 2 * x)) * .pi / 2
         return (Float(sin(angle)), Float(cos(angle)))
     }
 
@@ -104,7 +107,9 @@ final class RecapSoundtrack: ObservableObject {
         let ready = requested.map { $0 != currentID && clips[$0] != nil } ?? false
         if position >= 1 && !ending {
             if ready, let id = requested {
-                start(id, fade: current == nil ? 1.2 : 3)
+                let left = current.map { $0.duration - $0.currentTime } ?? 1.3
+                let blend = min(Self.transitionDuration, max(0.18, left - 0.08))
+                start(id, fade: current == nil ? 1.2 : blend)
             } else if let deck = current, let id = currentID {
                 let left = deck.duration - deck.currentTime
                 if left <= min(3.2, deck.duration * 0.32) {
