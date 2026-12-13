@@ -1,6 +1,27 @@
 import AVFoundation
 import SwiftUI
 
+struct RecapAudioPlan: Equatable {
+    let ids: [Int]
+    let monthTrack: Int?
+    let ending: Bool
+
+    init(playlist: [Int], monthTrack: Int?, ending: Bool) {
+        self.monthTrack = monthTrack
+        self.ending = ending
+        if let monthTrack {
+            ids = [monthTrack] + Array(playlist.filter { $0 != monthTrack }.prefix(3))
+        } else {
+            ids = Array(playlist.prefix(4))
+        }
+    }
+
+    func waitingForMonth(current: Int?, ready: Int?) -> Bool {
+        guard let monthTrack else { return false }
+        return current != monthTrack && ready != monthTrack
+    }
+}
+
 /// A session lives only as long as the recap. The page clock never seeks a deck.
 @MainActor
 final class RecapSoundtrack: ObservableObject {
@@ -22,7 +43,8 @@ final class RecapSoundtrack: ObservableObject {
     static let transitionDuration = 2.45
     private var duration = RecapSoundtrack.transitionDuration
     private var gain: Float = 1
-    private var ending = false
+    private var planState = RecapAudioPlan(playlist: [], monthTrack: nil, ending: false)
+    private var ending: Bool { planState.ending }
     private var suspended = false
     private var muted = false
     private var generation = 0
@@ -36,12 +58,17 @@ final class RecapSoundtrack: ObservableObject {
         return (Float(sin(angle)), Float(cos(angle)))
     }
 
-    func plan(_ ids: [Int], ending: Bool, api: APIClient) {
-        self.ending = ending
-        requested = ending ? nil : ids.first
-        queue = Array(ids.prefix(4))
+    func plan(_ plan: RecapAudioPlan, api: APIClient) {
+        planState = plan
+        requested = ending ? nil : plan.ids.first
+        queue = plan.ids
         for id in Array(requests.keys) where !queue.contains(id) {
             requests.removeValue(forKey: id)?.cancel()
+        }
+        // A backward tap can put the visible month behind two speculative requests.
+        if let id = plan.monthTrack, clips[id] == nil, requests[id] == nil,
+           requests.count >= 2, let last = queue.last(where: { requests[$0] != nil }) {
+            requests.removeValue(forKey: last)?.cancel()
         }
         pump(api)
     }
@@ -50,8 +77,17 @@ final class RecapSoundtrack: ObservableObject {
         for id in queue where requests.count < 2 && clips[id] == nil && requests[id] == nil {
             let session = generation
             requests[id] = Task { [weak self] in
-                let response: Response? = try? await api.get("/api/year-recap/clips/\(id)",
-                    query: [URLQueryItem(name: "mix", value: "1")], timeout: 42)
+                var response: Response?
+                for attempt in 0...1 {
+                    if attempt > 0 {
+                        guard self?.planState.monthTrack == id else { break }
+                        do { try await Task.sleep(nanoseconds: 300_000_000) } catch { return }
+                    }
+                    guard !Task.isCancelled else { return }
+                    response = try? await api.get("/api/year-recap/clips/\(id)",
+                        query: [URLQueryItem(name: "mix", value: "1")], timeout: 42)
+                    if response?.audio.isEmpty == false { break }
+                }
                 guard !Task.isCancelled, let self, self.generation == session else { return }
                 self.requests[id] = nil
                 self.queue.removeAll { $0 == id }
@@ -63,7 +99,7 @@ final class RecapSoundtrack: ObservableObject {
                     }.value
                     if self.generation == session { self.clips[id]?.envelope = envelope }
                 } else {
-                    if self.current == nil, self.requested == id { self.requested = self.queue.first ?? self.clips.keys.sorted().first }
+                    if self.planState.monthTrack == nil, self.current == nil, self.requested == id { self.requested = self.queue.first ?? self.clips.keys.sorted().first }
                     self.pump(api)
                 }
             }
@@ -120,19 +156,21 @@ final class RecapSoundtrack: ObservableObject {
         let dt = min(0.1, now - lastTick)
         lastTick = now
         guard !suspended else { return }
-        let target: Float = muted || ending ? 0 : 1
+        let waiting = planState.waitingForMonth(current: currentID, ready: readyID)
+        let target: Float = muted || ending || waiting ? 0 : 1
         let step = Float(dt / (ending && !muted ? 4 : 0.18))
         gain += max(-step, min(step, target - gain))
-        if ending && gain == 0 { clearDecks(); return }
+        if (ending || waiting) && gain == 0 { clearDecks(); return }
 
         // If another swipe arrives mid-transition, finish the active blend
         // before reusing its quieter deck. Only the latest selection starts.
         let ready = requested.map { $0 != currentID && clips[$0] != nil } ?? false
-        if position >= 1 && !ending {
+        if position >= 1 && !ending && !waiting {
             if ready, let id = requested {
                 let left = current.map { $0.duration - $0.currentTime } ?? 1.3
                 let blend = min(Self.transitionDuration, max(0.18, left - 0.08))
-                start(id, fade: current == nil ? 1.2 : blend)
+                let fade = current == nil ? 1.2 : blend
+                start(id, fade: planState.monthTrack == nil ? fade : min(0.45, fade))
             } else if let deck = current, let id = currentID {
                 let left = deck.duration - deck.currentTime
                 if left <= min(3.2, deck.duration * 0.32) {

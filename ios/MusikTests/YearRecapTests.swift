@@ -3,6 +3,21 @@ import XCTest
 @testable import Musik
 
 final class YearRecapTests: XCTestCase {
+    func testMonthAudioPrioritizesVisibleTrackAndSilencesStaleLoops() {
+        let ids = [11, 22, 33, 44]
+        let normal = RecapAudioPlan(playlist: ids, monthTrack: nil, ending: false)
+        let first = RecapAudioPlan(playlist: ids, monthTrack: 11, ending: false)
+        let next = RecapAudioPlan(playlist: ids, monthTrack: 22, ending: false)
+        XCTAssertNotEqual(normal, first)
+        XCTAssertEqual(next.ids, [22, 11, 33, 44])
+        XCTAssertTrue(next.waitingForMonth(current: 11, ready: nil))
+        XCTAssertTrue(next.waitingForMonth(current: 11, ready: 33))
+        XCTAssertFalse(next.waitingForMonth(current: 11, ready: 22))
+        XCTAssertFalse(next.waitingForMonth(current: 22, ready: nil))
+        XCTAssertFalse(normal.waitingForMonth(current: 11, ready: nil))
+        XCTAssertTrue(first.waitingForMonth(current: 22, ready: nil))
+    }
+
     func testCalendarPreservesWeekdayGapsAndHighlightsOnlyTheStreak() {
         let dates = ["2026-01-01", "2026-01-03", "2026-01-04", "2026-01-06"]
         XCTAssertEqual(RecapCalendar.cells(dates: dates, streak: 2, endDate: dates[2]),

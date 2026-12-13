@@ -250,6 +250,12 @@ struct YearRecapView: View {
         default: return 9
         }
     }
+    private var audioPlan: RecapAudioPlan {
+        RecapAudioPlan(playlist: playlist,
+                       monthTrack: page == .months ? backingTrack?.trackId : nil,
+                       ending: page == .goodbye || (page == .finish && recap?.story == nil))
+    }
+
     private var playlist: [Int] {
         guard let recap, page != .goodbye, recap.story != nil || page != .intro else { return [] }
         var result: [Int] = []
@@ -392,9 +398,10 @@ struct YearRecapView: View {
             do { try await Task.sleep(nanoseconds: 650_000_000) } catch { return }
             await warmArtwork(for: upcoming, recap: recap)
         }
-        .task(id: playlist) {
+        .task(id: audioPlan) {
+            guard !Task.isCancelled else { return }
             updateAudio()
-            soundtrack.plan(playlist, ending: page == .goodbye || (page == .finish && recap?.story == nil), api: app.api)
+            soundtrack.plan(audioPlan, api: app.api)
         }
         .task {
             while !Task.isCancelled {
