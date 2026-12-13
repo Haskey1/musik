@@ -34,23 +34,21 @@ struct RecapHours: View {
 }
 
 struct RecapCalendar: View {
-    let story: RecapStory
+    let days: [Int]
     let accent: Color
-    @State private var cached: [Int] = []
-    @Environment(\.accessibilityReduceMotion) private var reduced
 
     // Monday through Sunday, with real gaps between listening days.
-    private var cells: [Int] {
+    nonisolated static func cells(dates: [String], streak: Int, endDate: String) -> [Int] {
         let calendar = Calendar(identifier: .gregorian)
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.calendar = calendar
         formatter.dateFormat = "yyyy-MM-dd"
-        guard let start = story.days.first.flatMap({ formatter.date(from: $0) }),
-              let end = story.days.last.flatMap({ formatter.date(from: $0) }),
-              let last = story.days.firstIndex(of: story.streakEnd) else { return [] }
-        let series = Set(story.days.prefix(last + 1).suffix(story.streak))
-        let active = Set(story.days)
+        guard let start = dates.first.flatMap({ formatter.date(from: $0) }),
+              let end = dates.last.flatMap({ formatter.date(from: $0) }),
+              let last = dates.firstIndex(of: endDate) else { return [] }
+        let series = Set(dates.prefix(last + 1).suffix(streak))
+        let active = Set(dates)
         let span = min(366, max(0, calendar.dateComponents([.day], from: start, to: end).day ?? 0))
         var cells = Array(repeating: -1, count: (calendar.component(.weekday, from: start) + 5) % 7)
         for offset in 0...span {
@@ -62,23 +60,27 @@ struct RecapCalendar: View {
     }
 
     var body: some View {
-        let days = cached
         let columns = days.count > 140 ? 21 : days.count > 70 ? 14 : 7
+        let rows = max(1, (days.count + columns - 1) / columns)
         RecapTimeline { time in
-            let cursor = Double(days.count) * RecapClock.ramp(time / 5.2)
-            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 5), count: columns), spacing: 5) {
-                ForEach(days.indices, id: \.self) { i in
-                    let color = days[i] == 2 ? accent : Theme.cream.opacity(days[i] == 1 ? 0.52 : 0.13)
+            Canvas { context, size in
+                let cursor = Double(days.count) * RecapClock.ramp(time / 5.2)
+                let pitch = (size.width + 5) / CGFloat(columns)
+                for i in days.indices where days[i] >= 0 {
                     let phase = RecapClock.ramp((cursor - Double(i)) / 2 + 0.5)
-                    RoundedRectangle(cornerRadius: 4).fill(color)
-                        .aspectRatio(1, contentMode: .fit)
-                        .opacity(days[i] < 0 ? 0 : (0.09 + 0.91 * phase))
-                        .scaleEffect(0.75 + 0.25 * phase + 0.38 * sin(.pi * phase))
+                    let scale = 0.75 + 0.25 * phase + 0.38 * sin(.pi * phase)
+                    let side = (pitch - 5) * CGFloat(scale)
+                    let inset = (pitch - 5 - side) / 2
+                    let rect = CGRect(x: CGFloat(i % columns) * pitch + inset,
+                                      y: CGFloat(i / columns) * pitch + inset, width: side, height: side)
+                    let color = days[i] == 2 ? accent : Theme.cream.opacity(days[i] == 1 ? 0.52 : 0.13)
+                    context.opacity = 0.09 + 0.91 * phase
+                    context.fill(Path(roundedRect: rect, cornerRadius: 4), with: .color(color))
                 }
             }
         }
+        .aspectRatio(CGFloat(columns) / CGFloat(rows), contentMode: .fit)
         .frame(maxWidth: columns == 7 ? 194 : 308)
-        .onAppear { if cached.isEmpty { cached = cells } }
         .accessibilityHidden(true)
     }
 }

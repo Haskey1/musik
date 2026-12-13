@@ -160,6 +160,47 @@ enum RecapPage: CaseIterable, Hashable {
     var accent: Color { Color(hue: palette.primary, saturation: 0.34, brightness: 1) }
 }
 
+// Only the active segment subscribes to ticks. The story changes at chapter boundaries.
+private final class RecapMeter: ObservableObject {
+    @Published var value = 0.0
+}
+
+private struct RecapActiveSegment: View {
+    @ObservedObject var meter: RecapMeter
+    let accent: Color
+
+    var body: some View {
+        Capsule().fill(Color.white.opacity(0.23))
+            .overlay {
+                Capsule().fill(accent)
+                    .scaleEffect(x: meter.value, y: 1, anchor: .leading)
+            }
+    }
+}
+
+private struct RecapSwipe: ViewModifier {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @GestureState private var drag: CGFloat = 0
+    let onMove: (Int) -> Void
+
+    func body(content: Content) -> some View {
+        content
+            .offset(x: reduceMotion ? 0 : drag * 0.48)
+            .contentShape(Rectangle())
+            .simultaneousGesture(DragGesture(minimumDistance: 18)
+                .updating($drag) { value, state, _ in
+                    if abs(value.translation.width) > abs(value.translation.height) {
+                        state = value.translation.width
+                    }
+                }
+                .onEnded { value in
+                    if abs(value.translation.width) > max(45, abs(value.translation.height)) {
+                        onMove(value.translation.width < 0 ? 1 : -1)
+                    }
+                })
+    }
+}
+
 struct YearRecapView: View {
     @EnvironmentObject private var app: AppState
     @EnvironmentObject private var player: PlayerController
@@ -177,8 +218,8 @@ struct YearRecapView: View {
     @State private var resumeStory = false
     @State private var index = 0
     @State private var direction: CGFloat = 1
-    @GestureState private var drag: CGFloat = 0
-    @State private var progress = 0.0
+    @State private var meter = RecapMeter()
+    @State private var monthIndex = 0
     @StateObject private var soundtrack = RecapSoundtrack()
     @State private var muted = false
     @State private var paused = false
@@ -191,10 +232,10 @@ struct YearRecapView: View {
     @State private var coverFlight: RecapCoverFlight?
     @State private var coverLightAt = Date()
 
-    private var pages: [RecapPage] { recap?.pages ?? [] }
+    @State private var calendarDays: [Int] = []
+    @State private var pages: [RecapPage] = []
     private var page: RecapPage { pages.indices.contains(index) ? pages[index] : .intro }
     private var months: [RecapStory.Month] { recap?.story?.months ?? [] }
-    private var monthIndex: Int { page == .months ? min(max(0, months.count - 1), Int(progress * Double(months.count))) : 0 }
     private var backingTrack: ListeningTrack? {
         if page == .months && months.indices.contains(monthIndex) { return months[monthIndex].track }
         return recap?.soundtrack(for: page)
@@ -298,19 +339,7 @@ struct YearRecapView: View {
                             )
                         }
                         .clipped()
-                        .offset(x: reduceMotion ? 0 : drag * 0.48)
-                        .contentShape(Rectangle())
-                        .simultaneousGesture(DragGesture(minimumDistance: 18)
-                            .updating($drag) { value, state, _ in
-                                if abs(value.translation.width) > abs(value.translation.height) {
-                                    state = value.translation.width
-                                }
-                            }
-                            .onEnded { value in
-                                if abs(value.translation.width) > max(45, abs(value.translation.height)) {
-                                    move(value.translation.width < 0 ? 1 : -1)
-                                }
-                            })
+                        .modifier(RecapSwipe(onMove: move))
                         .simultaneousGesture(SpatialTapGesture().onEnded { value in
                             guard page != .intro, page != .finish, page != .goodbye else { return }
                             if page == .months {
@@ -356,6 +385,13 @@ struct YearRecapView: View {
             if restoreMusic { player.pause() }
             await load()
         }
+        .task(id: recap == nil ? nil : page) {
+            guard let recap, pages.indices.contains(index + 1) else { return }
+            let upcoming = pages[index + 1]
+            // Defer speculative work until the current transition is over.
+            do { try await Task.sleep(nanoseconds: 650_000_000) } catch { return }
+            await warmArtwork(for: upcoming, recap: recap)
+        }
         .task(id: playlist) {
             updateAudio()
             soundtrack.plan(playlist, ending: page == .goodbye || (page == .finish && recap?.story == nil), api: app.api)
@@ -383,11 +419,15 @@ struct YearRecapView: View {
                 do { try await Task.sleep(nanoseconds: 100_000_000) } catch { return }
                 guard page != .intro, page != .goodbye, page != .finish || recap?.story != nil,
                       !paused, !holding, scene == .active else { continue }
-                let nextProgress = progress + 0.1 / duration
-                if page == .months && !reduceMotion && Int(nextProgress * Double(months.count)) != monthIndex {
-                    withAnimation(.easeInOut(duration: 0.7)) { progress = nextProgress }
-                } else { progress = nextProgress }
-                if progress >= 1 { move(1); return }
+                let next = meter.value + 0.1 / max(0.1, duration)
+                if next >= 1 { move(1); return }
+                meter.value = next
+                if page == .months {
+                    let target = Int(next * Double(months.count))
+                    if target != monthIndex, months.indices.contains(target) {
+                        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.7)) { monthIndex = target }
+                    }
+                }
             }
         }
         .onChange(of: scene) { _ in updateAudio() }
@@ -407,10 +447,12 @@ struct YearRecapView: View {
                 HStack(spacing: 5) {
                     ForEach(pages.indices, id: \.self) { i in
                         Button { select(i) } label: {
-                            GeometryReader { proxy in
-                                Capsule().fill(Color.white.opacity(0.23))
-                                Capsule().fill(pages[i].accent)
-                                    .frame(width: proxy.size.width * (i < index ? 1 : i == index ? min(progress, 1) : 0))
+                            Group {
+                                if i == index {
+                                    RecapActiveSegment(meter: meter, accent: pages[i].accent)
+                                } else {
+                                    Capsule().fill(i < index ? pages[i].accent : Color.white.opacity(0.23))
+                                }
                             }
                             .frame(height: 4)
                             .padding(.vertical, 9)
@@ -800,11 +842,44 @@ struct YearRecapView: View {
         }
     }
 
+    @MainActor
+    private func warmArtwork(for next: RecapPage, recap: RecapPayload) async {
+        let covers: [(Int, Int)]
+        switch next {
+        case .world:
+            guard let story = recap.story else { return }
+            covers = mosaicTracks(story).map { ($0.trackId, 256) }
+        case .discoveries:
+            covers = (recap.story?.radio ?? []).map { ($0.trackId, 256) }
+        case .tracks:
+            covers = recap.chart.enumerated().map { ($0.element.trackId, $0.offset == 0 ? 640 : 96) }
+        case .first, .day, .album, .surprise, .secondChance, .companion, .track, .repeatTrack:
+            guard let track = recap.soundtrack(for: next) else { return }
+            covers = [(track.trackId, 640)]
+        default: return
+        }
+        for (id, width) in covers {
+            guard !Task.isCancelled else { return }
+            if OfflineStore.shared.isSaved(id), await OfflineStore.savedArtwork(id, size: width) != nil { continue }
+            guard !Task.isCancelled, let url = app.api.artworkURL(trackId: id, width: width) else { continue }
+            _ = await ImageLoader.shared.image(url)
+        }
+    }
+
     private func load() async {
         error = false
         do {
             let result: RecapPayload = try await app.api.get("/api/year-recap")
             coverLightAt = Date().addingTimeInterval(0.24)
+            let chapters = result.pages
+            if chapters.contains(.streak), let story = result.story {
+                let dates = story.days, streak = story.streak, end = story.streakEnd
+                calendarDays = await Task.detached(priority: .utility) {
+                    RecapCalendar.cells(dates: dates, streak: streak, endDate: end)
+                }.value
+            }
+            guard !Task.isCancelled else { return }
+            pages = chapters
             recap = result
         }
         catch is CancellationError { return }
@@ -815,7 +890,8 @@ struct YearRecapView: View {
         let target = monthIndex + delta
         guard months.indices.contains(target) else { move(delta); return }
         withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.35)) {
-            progress = Double(target) / Double(months.count)
+            monthIndex = target
+            meter.value = Double(target) / Double(months.count)
         }
     }
 
@@ -839,7 +915,8 @@ struct YearRecapView: View {
         mistColors = mistColors.moving(to: next == .months ? monthPalette(0) : next == .clock ? clockPalette : next.palette)
         withAnimation(.easeInOut(duration: reduceMotion ? 0.18 : 0.42)) {
             index = newIndex
-            progress = next == .goodbye || (next == .finish && recap?.story == nil) ? 1 : 0
+            monthIndex = 0
+            meter.value = next == .goodbye || (next == .finish && recap?.story == nil) ? 1 : 0
         }
         startCoverFlight(in: coverLayout)
     }
@@ -1151,7 +1228,7 @@ private extension YearRecapView {
             .recapReveal(delay: 1.2, rise: 35, scale: 0.9)
         case .streak:
             headline("Ни дня без музыки")
-            RecapCalendar(story: s, accent: page.accent)
+            RecapCalendar(days: calendarDays, accent: page.accent)
             number(s.streak, caption: "дней подряд")
             if let end = s.days.firstIndex(of: s.streakEnd), end + 1 >= s.streak {
                 detail("С \(RecapStory.date(s.days[end+1-s.streak])) по \(RecapStory.date(s.streakEnd)) музыка звучала каждый день.")

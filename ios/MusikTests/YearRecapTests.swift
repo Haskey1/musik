@@ -3,6 +3,13 @@ import XCTest
 @testable import Musik
 
 final class YearRecapTests: XCTestCase {
+    func testCalendarPreservesWeekdayGapsAndHighlightsOnlyTheStreak() {
+        let dates = ["2026-01-01", "2026-01-03", "2026-01-04", "2026-01-06"]
+        XCTAssertEqual(RecapCalendar.cells(dates: dates, streak: 2, endDate: dates[2]),
+                       [-1, -1, -1, 1, 0, 2, 2, 0, 1])
+        XCTAssertTrue(RecapCalendar.cells(dates: [], streak: 0, endDate: "").isEmpty)
+    }
+
     func testCoverHandoffReachesTheFirstRowAndRestoresItsOpacity() throws {
         let start = Date(timeIntervalSinceReferenceDate: 42)
         let hero = CGRect(x: 54, y: 170, width: 280, height: 280)
