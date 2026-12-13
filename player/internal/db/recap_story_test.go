@@ -80,6 +80,21 @@ func TestRecapCommunitySeparatesProfiles(t *testing.T) {
 	if err != nil || c == nil || c.Plays != 3 || c.Hours != 1 || c.Tracks != 1 || c.Since != "2026-01-02" {
 		t.Fatalf("counts: %+v %v", c, err)
 	}
+	// Unplayed catalog entries count, inactive files and duplicate copies do not.
+	if _, err := s.DB.Exec(`INSERT INTO tracks(id,path,title,artist,created_at,updated_at,is_active,is_duplicate_of) VALUES
+ (10,'/ten','Ten','Artist','2026-01-01','2026-01-01',1,NULL),
+ (11,'/old','Old','Artist','2026-01-01','2026-01-01',0,NULL),
+ (12,'/copy','Nine','Artist','2026-01-01','2026-01-01',1,9)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.DB.Exec(`INSERT INTO listening_history(profile_id,track_id,ts,source,action,session_id,listened_sec)
+ VALUES(?,9,'2026-02-01T10:00:00Z','manual','skip','short',12)`, first); err != nil {
+		t.Fatal(err)
+	}
+	c, err = s.RecapCommunity(until, RecapExclusion{})
+	if err != nil || c == nil || c.Plays != 4 || c.Tracks != 2 || c.Hours != 1 {
+		t.Fatalf("community totals: %+v %v", c, err)
+	}
 	c, err = s.RecapCommunity(until, RecapExclusion{ProfileID: first, Before: until, Artists: []string{"Artist"}})
 	if err != nil || c != nil {
 		t.Fatalf("small cohort disclosed: %+v %v", c, err)

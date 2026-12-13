@@ -88,8 +88,11 @@ func (s *Store) RecapCommunity(until time.Time, ex RecapExclusion) (*RecapCommun
 	var c RecapCommunity
 	var people int
 	var seconds float64
-	err := s.DB.QueryRow(q+`SELECT COUNT(DISTINCT p.owner_user_id),COALESCE(MIN(r.started_at),''),COUNT(*),
- COALESCE(SUM(r.seconds),0),COUNT(DISTINCT r.track_id) FROM ranked r JOIN profiles p ON p.id=r.profile_id`, args...).Scan(&people, &c.Since, &c.Plays, &seconds, &c.Tracks)
+	// Match personal totals, including skips. The 30s threshold is for rankings only.
+	err := s.DB.QueryRow(q+`SELECT COUNT(DISTINCT CASE WHEN r.seconds>=30 OR r.short_done=1 THEN p.owner_user_id END),
+ COALESCE(MIN(r.started_at),''),COUNT(*),
+ COALESCE(SUM(r.seconds),0),(SELECT COUNT(*) FROM tracks WHERE is_active=1 AND is_duplicate_of IS NULL)
+ FROM filtered r JOIN profiles p ON p.id=r.profile_id`, args...).Scan(&people, &c.Since, &c.Plays, &seconds, &c.Tracks)
 	if err != nil || people < 3 {
 		return nil, err
 	}

@@ -13,6 +13,9 @@ final class YearRecapTests: XCTestCase {
         let after = start.addingTimeInterval(1)
 
         XCTAssertEqual(flight.rect(at: start), hero)
+        XCTAssertEqual(middle.width, (hero.width + row.width) / 2, accuracy: 0.001)
+        let early = flight.rect(at: start.addingTimeInterval(RecapCoverFlight.duration * 0.1))
+        XCTAssertLessThan(hero.width - early.width, (hero.width - row.width) * 0.05)
         XCTAssertGreaterThan(middle.width, row.width)
         XCTAssertLessThan(middle.width, hero.width)
         XCTAssertGreaterThan(flight.inlineOpacity(at: start), 0)

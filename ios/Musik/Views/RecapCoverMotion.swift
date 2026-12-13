@@ -49,7 +49,7 @@ struct RecapCoverDeparture {
 }
 
 struct RecapCoverFlight: Equatable {
-    static let duration = 0.55
+    static let duration = 0.64
     let from: CGRect
     let to: CGRect
     let page: RecapPage
@@ -61,8 +61,7 @@ struct RecapCoverFlight: Equatable {
 
     func rect(at date: Date) -> CGRect {
         let progress = progress(at: date)
-        // Move firmly at the start, then slow down for the last few points.
-        let amount = CGFloat(1 - pow(1 - progress, 3))
+        let amount = CGFloat(RecapClock.ramp(progress))
         func mix(_ start: CGFloat, _ end: CGFloat) -> CGFloat { start + (end - start) * amount }
         return CGRect(x: mix(from.minX, to.minX), y: mix(from.minY, to.minY),
                       width: mix(from.width, to.width), height: mix(from.height, to.height))
@@ -86,7 +85,7 @@ struct RecapCoverFlightView: View {
                     let rect = flight.rect(at: timeline.date)
                     let landingRadius: CGFloat = flight.page == .track ? 24 : 9
                     let startRadius: CGFloat = flight.page == .track ? 9 : 24
-                    let radius = landingRadius + (startRadius - landingRadius) * CGFloat(pow(1 - progress, 3))
+                    let radius = landingRadius + (startRadius - landingRadius) * CGFloat(1 - RecapClock.ramp(progress))
                     ArtworkView(trackId: track.trackId, size: 640, fallback: track.title, cornerRadius: 0)
                         .frame(width: rect.width, height: rect.height)
                         .clipShape(RoundedRectangle(cornerRadius: radius))
@@ -118,7 +117,7 @@ struct RecapCoverDrift: ViewModifier {
     @Environment(\.recapPaused) private var paused
 
     private static func phase(at date: Date) -> Double {
-        date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 6.4) * 2 * .pi / 6.4
+        date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 8.0) * 2 * .pi / 8.0
     }
 
     static func offset(at date: Date) -> CGSize {
@@ -127,13 +126,13 @@ struct RecapCoverDrift: ViewModifier {
     }
 
     func body(content: Content) -> some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 30, paused: reduceMotion || paused || scene != .active)) { timeline in
+        TimelineView(.animation(minimumInterval: 1.0 / 60, paused: reduceMotion || paused || scene != .active)) { timeline in
             let amount: Double = reduceMotion ? 0 : 1
             let phase = Self.phase(at: timeline.date)
             let offset = Self.offset(at: timeline.date)
             content
                 .scaleEffect(1 + CGFloat(amount * 0.025 * (1 + sin(phase))))
-                .rotation3DEffect(.degrees(amount * 11 * sin(phase)),
+                .rotation3DEffect(.degrees(amount * 8 * sin(phase)),
                                   axis: (x: 0.16, y: 1, z: 0), perspective: 0.4)
                 .rotationEffect(.degrees(amount * 1.6 * cos(phase)))
                 .offset(reduceMotion ? .zero : offset)

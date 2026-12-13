@@ -313,6 +313,10 @@ struct YearRecapView: View {
                             })
                         .simultaneousGesture(SpatialTapGesture().onEnded { value in
                             guard page != .intro, page != .finish, page != .goodbye else { return }
+                            if page == .months {
+                                stepMonth(value.location.x < geometry.size.width * 0.24 ? -1 : 1)
+                                return
+                            }
                             if value.location.x < geometry.size.width * 0.24 { move(-1) }
                             if value.location.x > geometry.size.width * 0.76 { move(1) }
                         })
@@ -807,6 +811,14 @@ struct YearRecapView: View {
         catch { self.error = true }
     }
 
+    private func stepMonth(_ delta: Int) {
+        let target = monthIndex + delta
+        guard months.indices.contains(target) else { move(delta); return }
+        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.35)) {
+            progress = Double(target) / Double(months.count)
+        }
+    }
+
     private func move(_ delta: Int) { select(index + delta) }
 
     private func select(_ newIndex: Int) {
@@ -914,7 +926,7 @@ private struct RecapCoverEntrance: ViewModifier {
             .offset(visible ? to : from)
             .opacity(visible ? 1 : 0)
             .onAppear {
-                withAnimation(.timingCurve(0.18, 0.75, 0.22, 1, duration: 0.78).delay(delay)) {
+                withAnimation(.timingCurve(0.28, 0.48, 0.25, 1, duration: 0.86).delay(delay)) {
                     entered = true
                 }
             }
@@ -1113,7 +1125,7 @@ private extension YearRecapView {
             if let c = s.together {
                 headline("С \(RecapStory.date(c.since, year: true))\nмы здесь вместе")
                 number(c.plays, caption: "прослушиваний в Musik")
-                detail("За это время у нас набралось \(c.hours.formatted()) ч музыки и \(c.tracks.formatted()) разных треков.", delay: 1)
+                detail("Вместе мы слушали музыку \(c.hours.formatted()) ч. Сейчас в каталоге — \(c.tracks.formatted()) треков.", delay: 1)
             } else {
                 headline("Теперь у каждого здесь своя музыка")
             }

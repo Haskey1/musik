@@ -14,6 +14,7 @@ final class RecapSoundtrack: ObservableObject {
     private var requests: [Int: Task<Void, Never>] = [:]
     private var queue: [Int] = []
     private var requested: Int?
+    private var preparation: Task<Void, Never>?
     private var currentID: Int?
     private(set) var current: AVAudioPlayer?
     private var tail: AVAudioPlayer?
@@ -79,12 +80,34 @@ final class RecapSoundtrack: ObservableObject {
         }
     }
 
+    private var readyID: Int? {
+        guard let requested, clips[requested] != nil else { return nil }
+        return requested
+    }
+
     private func start(_ id: Int, fade: Double) {
-        guard let data = clips[id]?.data, let next = try? AVAudioPlayer(data: data),
-              next.duration > 0.5 else { requested = nil; clips[id] = nil; return }
-        next.volume = 0
-        next.numberOfLoops = -1
-        guard next.prepareToPlay(), next.play() else { requested = nil; return }
+        guard preparation == nil, let data = clips[id]?.data else { return }
+        // Only one pending deck. Keep the current loop playing while the decoder warms up.
+        preparation = Task { [weak self] in
+            let prepared = await Task.detached(priority: .userInitiated) { () -> AVAudioPlayer? in
+                guard let player = try? AVAudioPlayer(data: data), player.duration > 0.5 else { return nil }
+                player.volume = 0
+                player.numberOfLoops = -1
+                return player.prepareToPlay() ? player : nil
+            }.value
+            guard let self, !Task.isCancelled else { return }
+            self.preparation = nil
+            guard !self.ending, !self.suspended, (self.readyID ?? self.currentID) == id else { return }
+            guard let prepared, prepared.play() else {
+                self.requested = nil
+                self.clips[id] = nil
+                return
+            }
+            self.activate(prepared, id: id, fade: fade)
+        }
+    }
+
+    private func activate(_ next: AVAudioPlayer, id: Int, fade: Double) {
         tail = current
         current = next
         currentID = id
@@ -126,6 +149,8 @@ final class RecapSoundtrack: ObservableObject {
     }
 
     private func clearDecks() {
+        preparation?.cancel()
+        preparation = nil
         current?.stop()
         tail?.stop()
         current = nil

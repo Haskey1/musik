@@ -41,10 +41,11 @@ struct RecapTimeline<Content: View>: View {
     @Environment(\.recapPaused) private var paused
     @Environment(\.accessibilityReduceMotion) private var reduced
     @State private var clock = RecapClock()
+    var frameRate: Double = 30
     @ViewBuilder let content: (Double) -> Content
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 30, paused: paused || reduced)) { frame in
+        TimelineView(.animation(minimumInterval: 1.0 / frameRate, paused: paused || reduced)) { frame in
             content(reduced ? 10 : clock.elapsed(frame.date))
         }
         .onAppear { clock.pause(paused, at: Date()) }
@@ -77,12 +78,13 @@ struct RecapMosaic: View {
                 context.translateBy(x: size.width / 2, y: size.height * 0.45)
                 context.rotate(by: .degrees(-7 + 4 * RecapClock.ramp(time / 9)))
                 context.scaleBy(x: zoom, y: zoom)
+                let artwork = tracks.indices.map { context.resolveSymbol(id: $0) }
                 for y in -ny...ny {
                     for x in -nx...nx {
                         let phase = Self.arrival(x: x, y: y, radius: radius, time: time)
                         guard phase > 0 else { continue }
                         let i = ((y + ny) * (2 * nx + 1) + x + nx) % tracks.count
-                        guard let art = context.resolveSymbol(id: i) else { continue }
+                        guard let art = artwork[i] else { continue }
                         let slide = reduced ? 0 : 0.13 * sin(time * 0.68 + Double(y))
                         let scale = (unit - 4) / 128 * (0.32 + 0.68 * phase)
                         var tile = context
@@ -201,7 +203,7 @@ struct RecapCarousel: View {
     let side: CGFloat
 
     var body: some View {
-        RecapTimeline { seconds in
+        RecapTimeline(frameRate: 60) { seconds in
             ZStack {
                 ForEach(Array(tracks.enumerated()), id: \.offset) { i, t in
                     card(t, index: i, seconds: seconds)
@@ -213,7 +215,7 @@ struct RecapCarousel: View {
     }
 
     private func card(_ t: ListeningTrack, index: Int, seconds: Double) -> some View {
-        let angle = Double(index) * 2 * .pi / Double(max(1, tracks.count)) - seconds * 0.72
+        let angle = Double(index) * 2 * .pi / Double(max(1, tracks.count)) - seconds * 0.62
         let depth = tracks.count == 1 ? 1.0 : (1 + cos(angle)) / 2
         let x = tracks.count == 1 ? 0.0 : sin(angle)
         return ArtworkView(trackId: t.id, size: 256, fallback: t.title, cornerRadius: 16)
