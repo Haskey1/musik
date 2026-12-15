@@ -15,9 +15,6 @@ on:
 permissions:
   contents: write
 
-env:
-  HOMEBREW_NO_AUTO_UPDATE: "1"
-
 # A newer push to the same branch supersedes an in-flight build.
 concurrency:
   group: ios-${{ github.ref }}
@@ -28,18 +25,18 @@ jobs:
     # Only an explicitly marked branch build can use device testing instead.
     if: github.event_name != 'push' || github.ref_type != 'branch' || !contains(github.event.head_commit.message, '[ios-device-check]')
     runs-on: macos-26-intel
-    timeout-minutes: 20
+    timeout-minutes: 35
     defaults:
       run:
         working-directory: ios
     steps:
       - uses: actions/checkout@v4
       - name: Install XcodeGen
-        run: brew install xcodegen
+        run: bash ci-xcodegen.sh
       - name: Generate Xcode project
         run: xcodegen generate
       - name: Test iOS interactions
-        timeout-minutes: 12
+        timeout-minutes: 24
         run: |
           mkdir -p build
           xcodebuild -project Musik.xcodeproj -scheme Musik -showdestinations > build/xcodebuild-tests.log 2>&1
@@ -83,7 +80,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Install XcodeGen
-        run: brew install xcodegen
+        run: bash ci-xcodegen.sh
       - name: Generate Xcode project
         run: xcodegen generate
       - name: Build (unsigned)
