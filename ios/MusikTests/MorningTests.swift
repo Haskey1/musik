@@ -1,8 +1,14 @@
 import XCTest
-import UIKit
 @testable import Musik
 
 final class MorningTests: XCTestCase {
+    func testRefreshDoesNotMarkStartedTracksNewAgain() {
+        let fresh = Track(id: 5, plays: 0)
+        XCTAssertTrue(MorningEdition.unheard(fresh, starts: []))
+        XCTAssertFalse(MorningEdition.unheard(fresh, starts: [5, 6]))
+        XCTAssertFalse(MorningEdition.unheard(Track(id: 7, plays: 1), starts: []))
+    }
+
     func testMoscowDayAndThirtyDatesAcrossNewYear() throws {
         let instant = try XCTUnwrap(ISO8601DateFormatter().date(from: "2025-12-31T21:00:00Z"))
         let days = MorningEdition.days(through: instant)
@@ -19,6 +25,5 @@ final class MorningTests: XCTestCase {
         XCTAssertEqual(issue.tracks.first?.plays, 0)
         XCTAssertNil(issue.tracks.last?.plays)
         XCTAssertEqual(MorningEdition(date: issue.date, tracks: []).summary, "Пока нет новых треков")
-        XCTAssertNotNil(UIImage(named: "Morning"))
     }
 }

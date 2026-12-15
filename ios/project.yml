@@ -10,7 +10,7 @@ settings:
   base:
     SWIFT_VERSION: "5.0"
     MARKETING_VERSION: "0.3.0"
-    CURRENT_PROJECT_VERSION: "3"
+    CURRENT_PROJECT_VERSION: "4"
     # Servers built into the app (CI passes repository variables);
     # empty primary = the login screen asks for an address.
     MUSIK_SERVER_URL: ""

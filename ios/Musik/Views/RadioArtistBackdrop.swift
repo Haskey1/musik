@@ -98,6 +98,7 @@ final class RadioBackdropPresentation: ObservableObject {
     }
 
     @Published private(set) var portrait: Portrait?
+    @Published private(set) var rejectedURL: URL?
     @Published private(set) var colors = MistPaletteTransition()
 
     private var resolvedPortraitSource: PortraitSource?
@@ -105,6 +106,7 @@ final class RadioBackdropPresentation: ObservableObject {
 
     func loadPortrait(from source: PortraitSource, animated: Bool) async {
         guard !Task.isCancelled, resolvedPortraitSource != source else { return }
+        rejectedURL = nil
         guard case let .photo(url) = source else {
             resolvedPortraitSource = source
             setPortrait(nil, animated: animated)
@@ -120,12 +122,14 @@ final class RadioBackdropPresentation: ObservableObject {
             // A temporary artwork error can be retried on the next visit.
             if !Task.isCancelled {
                 resolvedPortraitSource = nil
+                rejectedURL = url
                 setPortrait(nil, animated: animated)
             }
             return
         }
         guard !Task.isCancelled else { return }
         resolvedPortraitSource = source
+        if cutout == nil { rejectedURL = url }
         setPortrait(cutout.map { Portrait(url: url, image: $0) }, animated: animated)
     }
 

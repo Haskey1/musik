@@ -10,6 +10,8 @@ import UIKit
 @MainActor
 final class PlayerController: ObservableObject {
     @Published private(set) var current: Track?
+    // Keep starts visible while the server's profile index catches up.
+    @Published private(set) var recentStarts = UserDefaults.standard.array(forKey: "recentStarts") as? [Int] ?? []
     @Published private(set) var queue: [QueueItem] = []
     @Published private(set) var playlist: [Track] = []
     @Published private(set) var fixed = false
@@ -727,6 +729,10 @@ final class PlayerController: ObservableObject {
             Task { @MainActor in
                 guard let self, self.player === player, player.timeControlStatus == status else { return }
                 let playing = status != .paused
+                if status == .playing, let id = self.current?.id, !self.recentStarts.contains(id) {
+                    self.recentStarts = Array(self.recentStarts.suffix(2047)) + [id]
+                    UserDefaults.standard.set(self.recentStarts, forKey: "recentStarts")
+                }
                 self.isBuffering = status == .waitingToPlayAtSpecifiedRate
                 if self.isBuffering { self.watchStall() } else { self.stallTask?.cancel() }
                 if playing != self.isPlaying {
@@ -851,7 +857,13 @@ final class PlayerController: ObservableObject {
         maybeStartCrossfade()
     }
 
+    func clearRecentStarts() {
+        recentStarts = []
+        UserDefaults.standard.removeObject(forKey: "recentStarts")
+    }
+
     func stop(clearSession: Bool) {
+        clearRecentStarts()
         crossfadeArmed = false
         stopFadeNow()
         generation += 1

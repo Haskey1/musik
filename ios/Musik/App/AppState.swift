@@ -202,6 +202,7 @@ final class AppState: ObservableObject {
             throw APIError(status: 401, code: "auth_required",
                            message: mode == .token ? "Сервер не принял токен" : "Неверное имя или пароль")
         }
+        player.clearRecentStarts()
         settings.signedInBefore = true
         phase = .ready
         await refreshFavorites()

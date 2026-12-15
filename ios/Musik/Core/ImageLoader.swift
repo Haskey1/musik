@@ -8,7 +8,7 @@ final class ImageLoader: @unchecked Sendable {
     static let shared = ImageLoader()
 
     private let cache = NSCache<NSURL, UIImage>()
-    private var missing = Set<URL>()
+    private var missing: [URL: Date] = [:]
     private let lock = NSLock()
     weak var api: APIClient?
 
@@ -20,7 +20,7 @@ final class ImageLoader: @unchecked Sendable {
 
     func image(_ url: URL) async -> UIImage? {
         if let img = cached(url) { return img }
-        let known404 = lock.withLock { missing.contains(url) }
+        let known404 = lock.withLock { (missing[url] ?? .distantPast) > Date() }
         guard !known404, let api else { return nil }
         do {
             let data = try await api.data(from: url)
@@ -31,7 +31,7 @@ final class ImageLoader: @unchecked Sendable {
             cache.setObject(img, forKey: url as NSURL)
             return img
         } catch let e as APIError where e.isNotFound {
-            _ = lock.withLock { missing.insert(url) }
+            lock.withLock { missing[url] = Date().addingTimeInterval(120) }
             return nil
         } catch {
             return nil
@@ -53,6 +53,7 @@ struct ArtworkView: View {
     var fallback: String = "♪"
     var cornerRadius: CGFloat = 10
     var photo: URL? = nil
+    var alternate: URL? = nil
 
     @State private var image: UIImage?
 
@@ -65,12 +66,13 @@ struct ArtworkView: View {
             .overlay { content }
             .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
             .contentShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
-            .task(id: LoadKey(trackId: trackId, photo: photo)) { await load() }
+            .task(id: LoadKey(trackId: trackId, photo: photo, alternate: alternate)) { await load() }
     }
 
     private struct LoadKey: Hashable {
         let trackId: Int?
         let photo: URL?
+        let alternate: URL?
     }
 
     @ViewBuilder
@@ -118,7 +120,11 @@ struct ArtworkView: View {
             image = hit
             return
         }
-        let loaded = await ImageLoader.shared.image(url)
+        var loaded = await ImageLoader.shared.image(url)
+        if loaded == nil, !Task.isCancelled, let alternate {
+            loaded = await ImageLoader.shared.image(alternate)
+        }
+        guard !Task.isCancelled else { return }
         withAnimation(.easeOut(duration: 0.25)) { image = loaded }
     }
 }

@@ -4,6 +4,10 @@ struct MorningEdition: Decodable {
     let date: String
     let tracks: [Track]
 
+    static func unheard(_ track: Track, starts: [Int]) -> Bool {
+        track.plays == 0 && !starts.contains(track.id)
+    }
+
     static let calendar: Calendar = {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = TimeZone(secondsFromGMT: 3 * 3600)!
@@ -72,7 +76,17 @@ final class MorningStore: ObservableObject {
 
 struct MorningCard: View {
     @ObservedObject var store: MorningStore
+    let fallbackArtist: String?
+    let animate: Bool
+    @ObservedObject private var photos = ArtistPhotos.shared
+    @StateObject private var backdrop = RadioBackdropPresentation()
+    @State private var artists: [String] = []
     @EnvironmentObject private var player: PlayerController
+
+    private var candidates: [String] {
+        let names = store.today?.tracks.compactMap(\.artist) ?? []
+        return names.filter { photos.hasPhoto(for: $0) }
+    }
 
     var body: some View {
         ZStack(alignment: .leading) {
@@ -116,9 +130,19 @@ struct MorningCard: View {
         }
         .foregroundStyle(Theme.cream)
         .background {
-            Image("Morning").resizable().scaledToFill()
-                .hueRotation(.degrees(Double(MorningEdition.calendar.component(.weekday, from: Date()) - 4) * 4))
-                .overlay(LinearGradient(colors: [.black.opacity(0.42), .clear], startPoint: .leading, endPoint: .trailing))
+            RadioArtistBackdrop(presentation: backdrop, artist: artists.first ?? fallbackArtist,
+                                fallbackTrackId: store.today?.tracks.first(where: { $0.artwork != nil })?.id,
+                                isPlaying: player.isPlaying, animate: animate, loaded: store.today != nil,
+                                meter: player.audioMeter)
+                .allowsHitTesting(false)
+        }
+        .task(id: candidates) {
+            artists = Array(Set(candidates)).shuffled()
+        }
+        .onChange(of: backdrop.rejectedURL) { url in
+            if let url, url == photos.fullURL(for: artists.first, api: ImageLoader.shared.api) {
+                artists.removeFirst()
+            }
         }
         .clipped()
     }
@@ -165,7 +189,7 @@ private struct MorningView: View {
                     if !edition.tracks.isEmpty {
                         controls(edition).padding(.bottom, 6)
                         ForEach(edition.tracks) { track in
-                            TrackRow(track: track, unheard: track.plays == 0) {
+                            TrackRow(track: track, unheard: MorningEdition.unheard(track, starts: player.recentStarts)) {
                                 edition.play(player, from: track)
                             }
                         }

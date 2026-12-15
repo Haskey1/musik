@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+import base64
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 from mutagen import File as MutagenFile
+from mutagen.flac import Picture, error as FLACError
 
 from musik.scanner.collaborators import split_collaborators
 
@@ -148,6 +150,12 @@ def read_tags(path: Path) -> TrackTags:
                 pictures = list(raw.pictures or [])
             elif raw.tags:
                 for key in list(raw.tags.keys()):
+                    if str(key).lower() == "metadata_block_picture":
+                        for block in raw.tags[key]:
+                            try:
+                                pictures.append(Picture(base64.b64decode(block, validate=True)))
+                            except (ValueError, TypeError, FLACError):
+                                continue
                     if str(key).startswith("APIC") or str(key).startswith("covr"):
                         val = raw.tags[key]
                         if isinstance(val, list):
@@ -155,7 +163,7 @@ def read_tags(path: Path) -> TrackTags:
                         else:
                             pictures.append(val)
             for pic in pictures:
-                data = getattr(pic, "data", None)
+                data = pic if isinstance(pic, bytes) else getattr(pic, "data", None)
                 if data:
                     tags.artwork_bytes = bytes(data)
                     break

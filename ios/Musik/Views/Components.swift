@@ -219,6 +219,7 @@ struct AlbumListRow: View {
 }
 
 struct TrackRow: View {
+    @ObservedObject private var photos = ArtistPhotos.shared
     @EnvironmentObject var app: AppState
     @EnvironmentObject var player: PlayerController
     @EnvironmentObject var offline: OfflineStore
@@ -231,7 +232,8 @@ struct TrackRow: View {
         HStack(spacing: 0) {
             Button(action: action) {
                 HStack(spacing: 13) {
-                    ArtworkView(trackId: track.id, size: 128, fallback: track.displayTitle, cornerRadius: 10)
+                    ArtworkView(trackId: track.id, size: 256, fallback: track.displayTitle, cornerRadius: 10,
+                                alternate: photos.url(for: track.artist, width: 256, api: app.api))
                         .frame(width: 56, height: 56)
                         .overlay(alignment: .bottomTrailing) {
                             if offline.downloading.contains(track.id) {

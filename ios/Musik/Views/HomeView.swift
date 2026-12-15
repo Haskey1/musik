@@ -388,7 +388,7 @@ private struct RadioCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             TabView(selection: $page) {
-                MorningCard(store: morning).tag(0)
+                MorningCard(store: morning, fallbackArtist: heroArtist, animate: animate && page == 0).tag(0)
                 radio.tag(1)
             }
             .tabViewStyle(.page(indexDisplayMode: .never))
