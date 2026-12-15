@@ -79,7 +79,7 @@ struct LibraryView: View {
     private var tracksSection: some View {
         let list = filteredTracks
         ForEach(Array(list.enumerated()), id: \.element.id) { i, t in
-            TrackRow(track: t, carded: true, showsMenu: true) { playFromLibrary(list, at: i) }
+            TrackRow(track: t) { playFromLibrary(list, at: i) }
                 .listRowInsets(EdgeInsets(top: 3, leading: 16, bottom: 3, trailing: 16))
                 .listRowBackground(Color.clear)
                 .listRowSeparator(.hidden)
@@ -162,7 +162,7 @@ struct LibraryView: View {
         let favTracks = (favorites.tracks ?? []).map(\.asTrack).filter { matchesTrack($0) }
         Section("Песни") {
             ForEach(favTracks) { t in
-                TrackRow(track: t, unlikable: true) { player.playMix("favorites", startTrackId: t.id) }
+                TrackRow(track: t) { player.playMix("favorites", startTrackId: t.id) }
             }
             if favTracks.isEmpty { EmptyHint(text: "Жми ♥ на треке") }
         }

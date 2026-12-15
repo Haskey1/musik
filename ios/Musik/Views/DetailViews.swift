@@ -54,7 +54,7 @@ struct ArtistDetailView: View {
                     }
                 }
 
-                TrackList(tracks: tracks, loaded: loaded, carded: true) { t in
+                TrackList(tracks: tracks, loaded: loaded) { t in
                     player.playCatalog(artist: artist, tracks: tracks, startTrackId: t.id)
                 }
 
@@ -144,7 +144,7 @@ struct AlbumDetailView: View {
                     .padding(.horizontal, 16)
                 }
 
-                TrackList(tracks: tracks, loaded: loaded, numbered: true, carded: true) { t in
+                TrackList(tracks: tracks, loaded: loaded) { t in
                     player.playCatalog(artist: artist, album: album, tracks: tracks, startTrackId: t.id)
                 }
 
@@ -235,8 +235,6 @@ private struct DetailHeader: View {
 private struct TrackList: View {
     let tracks: [Track]
     let loaded: Bool
-    var numbered = false
-    var carded = false
     let onTap: (Track) -> Void
 
     var body: some View {
@@ -246,8 +244,8 @@ private struct TrackList: View {
             } else if tracks.isEmpty {
                 EmptyHint(text: "Треков не найдено")
             }
-            ForEach(Array(tracks.enumerated()), id: \.element.id) { i, t in
-                TrackRow(track: t, index: i, showArtwork: !numbered, carded: carded, showsMenu: true) { onTap(t) }
+            ForEach(tracks) { t in
+                TrackRow(track: t) { onTap(t) }
             }
         }
         .padding(.horizontal, 16)

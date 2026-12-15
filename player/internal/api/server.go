@@ -143,6 +143,7 @@ var apiRoutes = []routeDescriptor{
 	{"GET", "/api/recommend/favorites", scopeProfile, (*Server).handleRecommendFavorites},
 	{"GET", "/api/recommend/seed", scopeProfile, (*Server).handleRecommendSeed},
 	{"GET", "/api/discover/albums", scopeProfile, (*Server).handleDiscoverAlbums},
+	{"GET", "/api/discover/morning", scopeProfile, (*Server).handleMorning},
 	{"GET", "/api/discover/resurfaced", scopeProfile, (*Server).handleDiscoverResurfaced},
 	{"POST", "/api/library/upload", scopeAdmin, (*Server).handleLibraryUpload},
 	{"POST", "/api/library/rescan", scopeAdmin, (*Server).handleLibraryRescan},

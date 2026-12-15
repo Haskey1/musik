@@ -21,6 +21,8 @@ struct HomeView: View {
     @State private var refreshingMixes = false
     @State private var recapAvailability: RecapAvailability?
     @State private var showRecap = false
+    @StateObject private var morning = MorningStore()
+    @Environment(\.scenePhase) private var phase
 
     var body: some View {
         ScrollView {
@@ -34,11 +36,19 @@ struct HomeView: View {
             .padding(.bottom, 24)
         }
         .refreshable {
+            await morning.refresh(app.api)
             await loadRecapAvailability()
             await app.refreshArtistPhotos(force: true)
             await load()
         }
         .task { if !loaded { await load() } }
+        .task(id: phase == .active && !app.offlineLaunch) {
+            guard phase == .active, !app.offlineLaunch else { return }
+            while !Task.isCancelled {
+                await morning.refresh(app.api)
+                try? await Task.sleep(nanoseconds: 300_000_000_000)
+            }
+        }
         .onChange(of: app.homeRevision) { _ in Task { await loadFavorites() } }
         // the app was opened without a connection: fill the screen once the server is back
         .onChange(of: app.offlineLaunch) { offline in if !offline { Task { await load() } } }
@@ -86,7 +96,7 @@ struct HomeView: View {
                 YearRecapBanner(year: availability.year, animate: animateRadio && !showRecap,
                                 radioBackdrop: radioBackdrop) { showRecap = true }
             }
-            RadioCard(heroArtist: heroArtist, fallbackTrackId: heroTrackId,
+            RadioCard(morning: morning, heroArtist: heroArtist, fallbackTrackId: heroTrackId,
                       animate: animateRadio && !showRecap, loaded: loaded, backdrop: radioBackdrop)
         }
         .padding(.horizontal, 16)
@@ -355,6 +365,9 @@ struct TipCard: View {
 /// them; unsuitable artwork automatically becomes a soft cover-derived scene.
 private struct RadioCard: View {
     @EnvironmentObject var player: PlayerController
+    @ObservedObject var morning: MorningStore
+    @State private var page = 1
+    @AppStorage("morning.seen") private var seen = ""
 
     let heroArtist: String?
     let fallbackTrackId: Int?
@@ -374,9 +387,40 @@ private struct RadioCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
+            TabView(selection: $page) {
+                MorningCard(store: morning).tag(0)
+                radio.tag(1)
+            }
+            .tabViewStyle(.page(indexDisplayMode: .never))
+            .frame(height: 390)
+            .clipShape(RoundedRectangle(cornerRadius: 30, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 30).stroke(Color.white.opacity(0.1)).allowsHitTesting(false))
+            .shadow(color: .black.opacity(0.28), radius: 22, y: 12)
+            .onChange(of: page) { if $0 == 0 { seen = morning.signature } }
+            .onChange(of: morning.signature) { if page == 0 { seen = $0 } }
+            HStack(spacing: 0) {
+                ForEach(0..<2) { i in
+                    let fresh = i == 0 && !morning.signature.isEmpty && seen != morning.signature
+                    Button { withAnimation { page = i } } label: {
+                        Circle().fill(fresh ? Theme.accent : Theme.cream.opacity(i == page ? 1 : 0.3))
+                            .frame(width: 7, height: 7)
+                            .shadow(color: fresh ? Theme.accent : .clear, radius: 5)
+                            .frame(width: 26, height: 24).contentShape(Rectangle())
+                    }
+                    .accessibilityLabel(i == 0 ? "Утренний выпуск" : "Радио")
+                    .accessibilityAddTraits(i == page ? .isSelected : [])
+                }
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, -8)
+            moodButtons
+        }
+    }
+
+    private var radio: some View {
             ZStack(alignment: .leading) {
                 RadioArtistBackdrop(presentation: backdrop, artist: heroArtist, fallbackTrackId: fallbackTrackId,
-                                    isPlaying: player.isPlaying, animate: animate, loaded: loaded,
+                                    isPlaying: player.isPlaying, animate: animate && page == 1, loaded: loaded,
                                     meter: player.audioMeter)
                     .allowsHitTesting(false)
 
@@ -425,10 +469,9 @@ private struct RadioCard: View {
                 .padding(22)
             }
             .frame(height: 390)
-            .clipShape(RoundedRectangle(cornerRadius: 30, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 30).stroke(Color.white.opacity(0.1)))
-            .shadow(color: .black.opacity(0.28), radius: 22, y: 12)
+    }
 
+    private var moodButtons: some View {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 10) {
                     ForEach(moods) { mood in
@@ -441,7 +484,6 @@ private struct RadioCard: View {
                     }
                 }
             }
-        }
     }
 
     private struct MoodPreset: Identifiable {

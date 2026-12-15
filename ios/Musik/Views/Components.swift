@@ -223,82 +223,58 @@ struct TrackRow: View {
     @EnvironmentObject var player: PlayerController
     @EnvironmentObject var offline: OfflineStore
     let track: Track
-    var index: Int?
-    var showArtwork = true
-    var carded = false
-    var showsMenu = false
-    /// The heart is a button that takes the like back (the list of favourites).
-    var unlikable = false
+    var unheard = false
+    var reason: String?
     let action: () -> Void
 
     var body: some View {
-        Button(action: action) {
-            HStack(spacing: 12) {
-                if showArtwork {
-                    ArtworkView(trackId: track.id, size: 96, fallback: track.displayTitle, cornerRadius: 6)
-                        .frame(width: 44, height: 44)
-                } else if let index {
-                    Text("\(index + 1)")
-                        .font(.footnote.monospacedDigit())
-                        .foregroundStyle(Theme.muted)
-                        .frame(width: 28)
-                }
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(track.displayTitle)
-                        .font(.body.weight(isCurrent ? .bold : .regular))
-                        .foregroundStyle(isCurrent ? Theme.accentBright : .primary)
-                        .lineLimit(1)
-                    Text(track.subtitle).font(.caption).foregroundStyle(Theme.muted).lineLimit(1)
-                }
-                Spacer(minLength: 8)
-                SaveButton(track: track)
-                if app.favoriteTracks.contains(track.id) {
-                    if unlikable {
-                        Button {
-                            Haptics.tap()
-                            Task { await app.toggleFavoriteTrack(track.id, track: track) }
-                        } label: {
-                            Image(systemName: "heart.fill")
-                                .font(.body)
-                                .foregroundStyle(Theme.love)
-                                .frame(width: 34, height: 34)
-                                .contentShape(Rectangle())
+        HStack(spacing: 0) {
+            Button(action: action) {
+                HStack(spacing: 13) {
+                    ArtworkView(trackId: track.id, size: 128, fallback: track.displayTitle, cornerRadius: 10)
+                        .frame(width: 56, height: 56)
+                        .overlay(alignment: .bottomTrailing) {
+                            if offline.downloading.contains(track.id) {
+                                ProgressView().controlSize(.small).padding(4).background(.black.opacity(0.7), in: Circle())
+                            } else if offline.isSaved(track.id) {
+                                Image(systemName: "arrow.down.circle.fill").font(.caption)
+                                    .foregroundStyle(Theme.cream, .black.opacity(0.75)).padding(3)
+                            }
                         }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("Убрать из любимых")
-                    } else {
-                        Image(systemName: "heart.fill").font(.caption).foregroundStyle(Theme.accent)
+                    VStack(alignment: .leading, spacing: 3) {
+                        HStack(spacing: 6) {
+                            Text(track.displayTitle).font(.body.weight(.semibold))
+                                .foregroundStyle(isCurrent ? Theme.accentBright : Theme.cream)
+                            if unheard && !isCurrent {
+                                Circle().fill(Theme.accent).frame(width: 6, height: 6)
+                                    .accessibilityLabel("Ещё не звучал")
+                            }
+                            if app.favoriteTracks.contains(track.id) {
+                                Image(systemName: "heart.fill").font(.caption2).foregroundStyle(Theme.love)
+                            }
+                        }
+                        Text([track.artist.nonEmpty ?? track.album, reason].compactMap { $0 }.joined(separator: " · "))
+                            .font(.subheadline).foregroundStyle(Theme.muted)
                     }
+                    .lineLimit(1)
+                    Spacer(minLength: 0)
+                    Text(formatTime(track.duration)).font(.subheadline.monospacedDigit())
+                        .foregroundStyle(Theme.muted).fixedSize()
                 }
-                Text(formatTime(track.duration))
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(Theme.muted)
-                if showsMenu {
-                    Menu {
-                        TrackMenu(track: track)
-                    } label: {
-                        Image(systemName: "ellipsis")
-                            .font(.body.weight(.semibold))
-                            .foregroundStyle(Theme.muted)
-                            .frame(width: 30, height: 34)
-                    }
-                }
+                .contentShape(Rectangle())
             }
-            .padding(.horizontal, carded ? 12 : 0)
-            .padding(.vertical, carded ? 10 : 0)
-            .background(
-                carded ? (isCurrent ? Theme.accent.opacity(0.18) : Theme.surface.opacity(0.92)) : Color.clear,
-                in: RoundedRectangle(cornerRadius: 18, style: .continuous)
-            )
-            .overlay {
-                if carded {
-                    RoundedRectangle(cornerRadius: 18, style: .continuous)
-                        .stroke(isCurrent ? Theme.accent.opacity(0.42) : Color.white.opacity(0.06))
-                }
+            .buttonStyle(.plain)
+            Menu {
+                TrackMenu(track: track)
+            } label: {
+                Image(systemName: "ellipsis").font(.body.bold()).foregroundStyle(Theme.cream)
+                    .frame(width: 44, height: 48).contentShape(Rectangle())
             }
-            .contentShape(Rectangle())
+            .buttonStyle(.borderless)
+            .accessibilityLabel("Действия с треком")
         }
-        .buttonStyle(.plain)
+        .padding(.vertical, 3)
+        .listRowSeparator(.hidden)
         .contextMenu { TrackMenu(track: track) }
     }
 

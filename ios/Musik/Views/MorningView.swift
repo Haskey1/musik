@@ -1,0 +1,267 @@
+import SwiftUI
+
+struct MorningEdition: Decodable {
+    let date: String
+    let tracks: [Track]
+
+    static let calendar: Calendar = {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(secondsFromGMT: 3 * 3600)!
+        return calendar
+    }()
+
+    static func format(_ day: Date, _ pattern: String = "yyyy-MM-dd") -> String {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "ru_RU")
+        formatter.calendar = calendar
+        formatter.timeZone = calendar.timeZone
+        formatter.dateFormat = pattern
+        return formatter.string(from: day)
+    }
+
+    static func days(through now: Date) -> [Date] {
+        let last = calendar.startOfDay(for: now)
+        return (-29...0).compactMap { calendar.date(byAdding: .day, value: $0, to: last) }
+    }
+
+    var summary: String {
+        let n = tracks.count
+        guard n > 0 else { return "Пока нет новых треков" }
+        let forms = ["новый трек", "новых трека", "новых треков"]
+        let form = (11...14).contains(n % 100) ? 2 : n % 10 == 1 ? 0 : (2...4).contains(n % 10) ? 1 : 2
+        let minutes = max(1, Int((tracks.reduce(0.0) { $0 + ($1.duration ?? 0) } / 60).rounded()))
+        let time = minutes < 60 ? "\(minutes) мин" : "\(minutes / 60) ч \(String(format: "%02d", minutes % 60)) мин"
+        return "\(n) \(forms[form]) · \(time)"
+    }
+
+    @MainActor
+    func play(_ player: PlayerController, from track: Track? = nil, shuffle: Bool = false) {
+        guard !tracks.isEmpty else { return }
+        var body: [String: Any] = ["track_ids": (shuffle ? tracks.shuffled() : tracks).map(\.id),
+                                   "name": "Утренний выпуск · \(date)"]
+        if let track { body["start_track_id"] = track.id }
+        player.play(body)
+    }
+}
+
+@MainActor
+final class MorningStore: ObservableObject {
+    @Published private(set) var today: MorningEdition?
+    @Published private(set) var failed = false
+    private var request = 0
+
+    var signature: String {
+        guard let today, let last = today.tracks.last else { return "" }
+        return "\(today.date)-\(today.tracks.count)-\(last.id)"
+    }
+
+    func refresh(_ api: APIClient) async {
+        request += 1
+        let current = request
+        if today?.date != MorningEdition.format(Date()) { today = nil }
+        do {
+            let result: MorningEdition = try await api.get("/api/discover/morning")
+            guard !Task.isCancelled, request == current else { return }
+            today = result
+            failed = false
+        } catch {
+            if !Task.isCancelled && request == current { failed = true }
+        }
+    }
+}
+
+struct MorningCard: View {
+    @ObservedObject var store: MorningStore
+    @EnvironmentObject private var player: PlayerController
+
+    var body: some View {
+        ZStack(alignment: .leading) {
+            NavigationLink {
+                MorningView(store: store).miniPlayerSpace()
+            } label: {
+                Color.clear.contentShape(Rectangle())
+            }
+            .accessibilityLabel("Открыть утренний выпуск")
+            VStack(alignment: .leading, spacing: 16) {
+                Label(MorningEdition.format(Date(), "d MMMM").uppercased(), systemImage: "sunrise.fill")
+                    .font(.subheadline.bold()).tracking(1.5)
+                    .foregroundStyle(Theme.accentBright)
+                    .allowsHitTesting(false)
+                Text("Утренний\nвыпуск")
+                    .font(.display(40)).lineLimit(2).minimumScaleFactor(0.75)
+                    .allowsHitTesting(false)
+                Text(store.today?.summary ?? (store.failed ? "Выпуск недоступен" : "Загружаем выпуск…"))
+                    .font(.subheadline.weight(.medium))
+                    .allowsHitTesting(false)
+                HStack(spacing: 14) {
+                    if let edition = store.today, !edition.tracks.isEmpty {
+                        Button { edition.play(player) } label: {
+                            Label("Слушать", systemImage: "play.fill")
+                        }
+                        .buttonStyle(PrimaryButtonStyle())
+                        .disabled(player.busy)
+                    }
+                    NavigationLink {
+                        MorningView(store: store).miniPlayerSpace()
+                    } label: {
+                        Image(systemName: "list.bullet").font(.title3.bold())
+                            .frame(width: 46, height: 46)
+                            .overlay(Circle().stroke(Theme.cream.opacity(0.6)))
+                    }
+                    .accessibilityLabel("Список треков и архив")
+                }
+                .padding(.top, 6)
+            }
+            .padding(22)
+        }
+        .foregroundStyle(Theme.cream)
+        .background {
+            Image("Morning").resizable().scaledToFill()
+                .hueRotation(.degrees(Double(MorningEdition.calendar.component(.weekday, from: Date()) - 4) * 4))
+                .overlay(LinearGradient(colors: [.black.opacity(0.42), .clear], startPoint: .leading, endPoint: .trailing))
+        }
+        .clipped()
+    }
+}
+
+private struct MorningView: View {
+    @ObservedObject var store: MorningStore
+    @EnvironmentObject private var app: AppState
+    @EnvironmentObject private var player: PlayerController
+    @EnvironmentObject private var offline: OfflineStore
+    @Environment(\.scenePhase) private var phase
+    @State private var days = MorningEdition.days(through: Date())
+    @State private var selection: Date?
+    @State private var archive: MorningEdition?
+    @State private var failed = false
+    @State private var calendarOpen = false
+
+    private var day: Date { selection ?? days[29] }
+    private var key: String { MorningEdition.format(day) }
+    private var edition: MorningEdition? {
+        let value = selection == nil ? store.today : archive
+        return value?.date == key ? value : nil
+    }
+
+    var body: some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 14) {
+                HStack {
+                    Text("Утро").font(.display(38))
+                    Image(systemName: "sunrise").font(.title).foregroundStyle(Theme.accentBright)
+                    Spacer()
+                    Button { calendarOpen = true } label: {
+                        Image(systemName: "calendar").font(.title3)
+                            .frame(width: 44, height: 44).background(.white.opacity(0.09), in: Circle())
+                    }
+                    .accessibilityLabel("Выбрать дату")
+                }
+                dateStrip
+                Divider().padding(.vertical, 4)
+                Text((selection == nil ? "Сегодня, " : "") + MorningEdition.format(day, "d MMMM"))
+                    .font(.display(26)).lineLimit(1).minimumScaleFactor(0.75)
+                if let edition {
+                    Text(edition.summary).foregroundStyle(Theme.muted)
+                    if !edition.tracks.isEmpty {
+                        controls(edition).padding(.bottom, 6)
+                        ForEach(edition.tracks) { track in
+                            TrackRow(track: track, unheard: track.plays == 0) {
+                                edition.play(player, from: track)
+                            }
+                        }
+                    }
+                } else if selection == nil ? store.failed : failed {
+                    Button("Не удалось загрузить. Повторить") { Task { await load() } }
+                        .buttonStyle(ChipButtonStyle())
+                } else {
+                    ProgressView()
+                }
+            }
+            .padding(.horizontal, 18).padding(.bottom, 28)
+        }
+        .foregroundStyle(Theme.cream)
+        .background(Theme.backdrop)
+        .navigationBarTitleDisplayMode(.inline)
+        .refreshable { await load() }
+        .task(id: day) { await load() }
+        .task(id: phase) {
+            guard phase == .active else { return }
+            while !Task.isCancelled {
+                let updated = MorningEdition.days(through: Date())
+                if days != updated {
+                    days = updated
+                    if let selection, !days.contains(selection) { self.selection = nil }
+                }
+                try? await Task.sleep(nanoseconds: 60_000_000_000)
+                if !Task.isCancelled && selection == nil { await load() }
+            }
+        }
+        .sheet(isPresented: $calendarOpen) {
+            DatePicker("Дата выпуска", selection: Binding(get: { day }, set: {
+                select(MorningEdition.calendar.startOfDay(for: $0))
+                calendarOpen = false
+            }), in: days[0]...days[29], displayedComponents: .date)
+            .datePickerStyle(.graphical).tint(Theme.accent).padding()
+            .environment(\.locale, Locale(identifier: "ru_RU"))
+            .environment(\.timeZone, MorningEdition.calendar.timeZone)
+            .presentationDetents([.medium, .large])
+        }
+    }
+
+    private var dateStrip: some View {
+        let index = days.firstIndex(of: day) ?? 29
+        let end = 29 - ((29 - index) / 7) * 7
+        return HStack(spacing: 3) {
+            ForEach(Array(days[max(0, end - 6)...max(6, end)]), id: \.self) { date in
+                Button { select(date) } label: {
+                    VStack(spacing: 6) {
+                        Text(MorningEdition.format(date, "EE").capitalized).font(.subheadline)
+                        Text(MorningEdition.format(date, "d")).font(.headline)
+                    }
+                    .frame(maxWidth: .infinity).padding(.vertical, 10)
+                    .background(day == date ? Theme.accent : .clear, in: Capsule())
+                    .foregroundStyle(day == date ? Color.black : Theme.cream)
+                }
+                .accessibilityAddTraits(day == date ? .isSelected : [])
+            }
+        }
+    }
+
+    private func controls(_ issue: MorningEdition) -> some View {
+        HStack(spacing: 10) {
+            Button { issue.play(player) } label: {
+                Label("Слушать всё", systemImage: "play.fill").lineLimit(1).minimumScaleFactor(0.75)
+            }.buttonStyle(PrimaryButtonStyle()).disabled(player.busy)
+            Button { issue.play(player, shuffle: true) } label: {
+                Image(systemName: "shuffle").frame(width: 46, height: 46).background(.white.opacity(0.1), in: Circle())
+            }.accessibilityLabel("Перемешать").disabled(player.busy)
+            Spacer(minLength: 0)
+            Button {
+                issue.tracks.forEach { offline.save($0) }
+                AppToast.show("Выпуск добавлен в загрузки")
+            } label: {
+                Image(systemName: "arrow.down.circle").font(.title2).frame(width: 44, height: 44)
+            }.accessibilityLabel("Сохранить выпуск на телефон")
+        }
+    }
+
+    private func select(_ date: Date) {
+        guard date != day else { return }
+        failed = false
+        archive = nil
+        selection = date == days[29] ? nil : date
+    }
+
+    @MainActor private func load() async {
+        guard selection != nil else { await store.refresh(app.api); return }
+        let requested = key
+        failed = false
+        do {
+            let result: MorningEdition = try await app.api.get("/api/discover/morning",
+                query: [URLQueryItem(name: "date", value: requested)])
+            if !Task.isCancelled && key == requested { archive = result }
+        } catch {
+            if !Task.isCancelled && key == requested { failed = true }
+        }
+    }
+}

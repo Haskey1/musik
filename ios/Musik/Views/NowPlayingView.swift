@@ -397,7 +397,7 @@ struct NowPlayingView: View {
                     .foregroundStyle(Color.white.opacity(0.7))
                 ForEach(playlist.indices, id: \.self) { i in
                     let t = playlist[i]
-                    TrackRow(track: t, index: i) {
+                    TrackRow(track: t) {
                         player.jump(trackId: t.id, index: player.offlineMode ? i : (t.position ?? i))
                     }
                 }
@@ -456,29 +456,7 @@ private struct QueueRow: View {
     let action: () -> Void
 
     var body: some View {
-        Button(action: action) {
-            HStack(spacing: 12) {
-                ArtworkView(trackId: item.trackId, size: 96, fallback: item.title ?? "♪", cornerRadius: 6)
-                    .frame(width: 44, height: 44)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(item.title.nonEmpty ?? "#\(item.trackId)").lineLimit(1)
-                    HStack(spacing: 6) {
-                        Text(item.artist ?? "").lineLimit(1)
-                        if let why = Labels.why(item) {
-                            Text(why).italic().foregroundStyle(Color.white.opacity(0.8)).lineLimit(1)
-                        }
-                    }
-                    .font(.caption)
-                    .foregroundStyle(Color.white.opacity(0.7))
-                }
-                Spacer(minLength: 8)
-                Text(formatTime(item.duration))
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(Color.white.opacity(0.7))
-            }
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
+        TrackRow(track: item.asTrack, reason: Labels.why(item), action: action)
     }
 }
 

@@ -1090,6 +1090,19 @@ paths:
       responses:
         '200':
           description: New album tips
+  /api/discover/morning:
+    get:
+      summary: Morning additions from midnight to noon Moscow time (profile)
+      parameters:
+        - name: date
+          in: query
+          description: Today (default) or one of the previous 29 days
+          schema: {type: string, format: date}
+      responses:
+        '200':
+          description: Date and ordered tracks with profile play counts
+        '400':
+          description: Invalid date or outside the archive
   /api/discover/resurfaced:
     get:
       summary: Discover resurfaced albums

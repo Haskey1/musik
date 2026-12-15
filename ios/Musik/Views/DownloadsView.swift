@@ -26,7 +26,7 @@ struct DownloadsView: View {
 
             Section {
                 if items.isEmpty {
-                    EmptyHint(text: "Пока пусто. Жми ↓ у трека или ставь ♥ — лайкнутые сохраняются сами.")
+                    EmptyHint(text: "Пока пусто. Сохрани трек через ••• или поставь ♥ — лайкнутые сохраняются сами.")
                         .listRowBackground(Color.clear)
                 } else {
                     HStack(spacing: 10) {
@@ -42,7 +42,7 @@ struct DownloadsView: View {
                     .listRowBackground(Color.clear)
 
                     ForEach(Array(items.enumerated()), id: \.element.id) { i, s in
-                        TrackRow(track: s.track, carded: true, showsMenu: true, unlikable: true) {
+                        TrackRow(track: s.track) {
                             play(items, at: i, shuffle: false)
                         }
                             .swipeActions {
