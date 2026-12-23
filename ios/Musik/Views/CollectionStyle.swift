@@ -57,6 +57,11 @@ extension View {
         listRowBackground(CollectionStyle.surface)
             .listRowSeparatorTint(CollectionStyle.border)
     }
+
+    func collectionTrackRow() -> some View {
+        listRowInsets(EdgeInsets(top: 7, leading: 0, bottom: 7, trailing: 0))
+            .listRowBackground(Color.clear)
+    }
 }
 
 struct CollectionHeader<Action: View>: View {

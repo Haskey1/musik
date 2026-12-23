@@ -59,8 +59,13 @@ struct SearchView: View {
                 Section {
                     let shown = limited(foundTracks, "tracks")
                     ForEach(Array(shown.enumerated()), id: \.element.id) { i, t in
-                        TrackRow(track: t) { play(savedOnly ? foundTracks : shown, at: i) }
-                            .listRowBackground(savedOnly ? CollectionStyle.surface : Color.clear)
+                        if savedOnly {
+                            TrackRow(track: t, showsFavoriteAtTrailingEdge: true) { play(foundTracks, at: i) }
+                                .collectionTrackRow()
+                        } else {
+                            TrackRow(track: t) { play(shown, at: i) }
+                                .listRowBackground(Color.clear)
+                        }
                     }
                     more(foundTracks.count, key: "tracks")
                 } header: { header("Треки") }

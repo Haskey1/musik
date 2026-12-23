@@ -228,9 +228,11 @@ struct TrackRow: View {
     let track: Track
     var unheard = false
     var reason: String?
+    var showsFavoriteAtTrailingEdge = false
     let action: () -> Void
 
     var body: some View {
+        let isFavorite = app.favoriteTracks.contains(track.id)
         HStack(spacing: 0) {
             Button(action: action) {
                 HStack(spacing: 13) {
@@ -253,8 +255,8 @@ struct TrackRow: View {
                                 Circle().fill(Theme.accent).frame(width: 6, height: 6)
                                     .accessibilityLabel("Ещё не звучал")
                             }
-                            if app.favoriteTracks.contains(track.id) {
-                                Image(systemName: "heart.fill").font(.caption2).foregroundStyle(Theme.love)
+                            if isFavorite && !showsFavoriteAtTrailingEdge {
+                                favoriteIndicator
                             }
                         }
                         Text([track.artist.nonEmpty ?? track.album, reason].compactMap { $0 }.joined(separator: " · "))
@@ -264,6 +266,9 @@ struct TrackRow: View {
                     Spacer(minLength: 0)
                     Text(formatTime(track.duration)).font(.subheadline.monospacedDigit())
                         .foregroundStyle(Theme.muted).fixedSize()
+                    if isFavorite && showsFavoriteAtTrailingEdge {
+                        favoriteIndicator
+                    }
                 }
                 .contentShape(Rectangle())
             }
@@ -280,6 +285,13 @@ struct TrackRow: View {
         .padding(.vertical, 3)
         .listRowSeparator(.hidden)
         .contextMenu { TrackMenu(track: track) }
+    }
+
+    private var favoriteIndicator: some View {
+        Image(systemName: "heart.fill")
+            .font(.caption2)
+            .foregroundStyle(Theme.love)
+            .accessibilityLabel("В любимых")
     }
 
     private var isCurrent: Bool { player.current?.id == track.id }

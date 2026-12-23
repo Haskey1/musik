@@ -137,7 +137,7 @@ struct LibraryView: View {
         Section {
             ForEach(Array(list.enumerated()), id: \.element.id) { i, t in
                 TrackRow(track: t) { playFromLibrary(list, at: i) }
-                    .collectionRow()
+                    .collectionTrackRow()
             }
         } header: {
             if !list.isEmpty {
@@ -188,7 +188,7 @@ struct LibraryView: View {
                 let shown = Array(foundTracks.prefix(limit * 2))
                 ForEach(Array(shown.enumerated()), id: \.element.id) { i, t in
                     TrackRow(track: t) { playFromLibrary(shown, at: i) }
-                        .collectionRow()
+                        .collectionTrackRow()
                 }
                 showAll("Все треки", count: foundTracks.count, shown: limit * 2, segment: .tracks)
             } header: { allHeader("Треки") }
@@ -227,10 +227,13 @@ struct LibraryView: View {
         Section("Песни") {
             ForEach(favTracks) { t in
                 TrackRow(track: t) { player.playMix("favorites", startTrackId: t.id) }
+                    .collectionTrackRow()
             }
-            if favTracks.isEmpty { EmptyHint(text: query.isEmpty ? "Жми ♥ на треке" : "Ничего не найдено") }
+            if favTracks.isEmpty {
+                EmptyHint(text: query.isEmpty ? "Жми ♥ на треке" : "Ничего не найдено")
+                    .collectionRow()
+            }
         }
-        .collectionRow()
         Section("Артисты") {
             ForEach((favorites.artists ?? []).filter { matches($0.artist) }) { a in
                 NavigationLink(a.artist, value: Route.artist(a.artist))

@@ -42,7 +42,7 @@ struct DownloadsView: View {
                         .listRowBackground(Color.clear)
                 } else {
                     ForEach(Array(items.enumerated()), id: \.element.id) { i, s in
-                        TrackRow(track: s.track) {
+                        TrackRow(track: s.track, showsFavoriteAtTrailingEdge: true) {
                             play(items, at: i, shuffle: false)
                         }
                             .swipeActions {
@@ -50,7 +50,7 @@ struct DownloadsView: View {
                                     Label("Удалить", systemImage: "trash")
                                 }
                             }
-                            .collectionRow()
+                            .collectionTrackRow()
                     }
                 }
             } header: {
