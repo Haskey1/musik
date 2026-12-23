@@ -51,9 +51,23 @@ jobs:
             END { if (!picked && fallback != "") print fallback }
           ' build/xcodebuild-tests.log)
           if [ -z "$simulator" ]; then
-            cat build/xcodebuild-tests.log
-            xcrun simctl list runtimes
-            exit 1
+            # Some hosted Intel images install runtimes without creating devices.
+            runtime=$(xcrun simctl list -j | python3 -c '
+          import json, sys
+          runtimes = [
+              item for item in json.load(sys.stdin)["runtimes"]
+              if item["isAvailable"] and item["identifier"].startswith("com.apple.CoreSimulator.SimRuntime.iOS-")
+          ]
+          if runtimes:
+              latest = max(runtimes, key=lambda item: tuple(map(int, item["version"].split("."))))
+              print(latest["identifier"])
+          ')
+            if [ -z "$runtime" ]; then
+              cat build/xcodebuild-tests.log
+              xcrun simctl list runtimes
+              exit 1
+            fi
+            simulator=$(xcrun simctl create "Musik CI iPhone" com.apple.CoreSimulator.SimDeviceType.iPhone-17 "$runtime")
           fi
           status=0
           xcodebuild test \
