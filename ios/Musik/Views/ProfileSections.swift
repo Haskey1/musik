@@ -25,10 +25,7 @@ struct ProfileSectionView: View {
 private extension View {
     func profileScreen(_ title: String) -> some View {
         self.listStyle(.insetGrouped)
-            .scrollContentBackground(.hidden)
-            .background(Theme.backdrop)
-            .navigationTitle(title)
-            .navigationBarTitleDisplayMode(.inline)
+            .collectionScreen(title)
     }
 }
 
@@ -45,18 +42,21 @@ private struct TasteSection: View {
 
     var body: some View {
         List {
+            CollectionHero(icon: "dot.radiowaves.left.and.right", label: "Радио",
+                           title: "Музыкальный вкус",
+                           detail: Labels.maturity(profile?.maturity ?? player.maturity),
+                           progress: profile?.confidence)
+                .collectionHeaderRow()
             Section {
                 VStack(alignment: .leading, spacing: 12) {
-                    Text(Labels.maturity(profile?.maturity ?? player.maturity)).font(.title3.bold())
                     Text(profile?.maturity == "ready"
                          ? "Дальше радио опирается на лайки и то, что ты дослушиваешь."
                          : "Слушай и отмечай любимое — так радио запоминает твой вкус.")
                         .font(.subheadline).foregroundStyle(Theme.muted)
                     if let p = profile {
-                        ProgressView(value: min(1, max(0, p.confidence ?? 0))).tint(Theme.accent)
-                        metric("\(p.nPositive ?? 0)", label: "лайков")
-                        metric("\(p.nNegative ?? 0)", label: "скипов")
-                        metric(percent(p.exploreRatio ?? 0), label: "нового сейчас")
+                        metric("\(p.nPositive ?? 0)", label: "Лайки")
+                        metric("\(p.nNegative ?? 0)", label: "Пропуски")
+                        metric(percent(p.exploreRatio ?? 0), label: "Нового сейчас")
                     } else if let loadError {
                         Text(loadError).font(.caption).foregroundStyle(Theme.muted)
                         Button("Попробовать снова") { Task { await load() } }
@@ -66,10 +66,12 @@ private struct TasteSection: View {
                 }
                 .padding(.vertical, 6)
             }
+            .collectionRow()
             if profile != nil {
                 Section {
                     Text("Знакомое — похожее на лайки. Новое — соседнее, забытое и случайное.")
                         .font(.subheadline).foregroundStyle(Theme.muted)
+                    ExploreBalance(low: exploreLo, high: exploreHi)
                     bound("не меньше", value: $exploreLo, range: 0...0.6)
                         .onChange(of: exploreLo) { value in
                             if value >= exploreHi { exploreHi = min(0.8, value + 0.05) }
@@ -91,6 +93,7 @@ private struct TasteSection: View {
                     }
                     .disabled(saving)
                 } header: { Text("Сколько нового в радио") }
+                .collectionRow()
             }
             if let top = profile?.topArtists, !top.isEmpty {
                 Section("Часто играет") {
@@ -98,12 +101,14 @@ private struct TasteSection: View {
                         NavigationLink(value: Route.artist(a.artist)) { Text(a.artist) }
                     }
                 }
+                .collectionRow()
             }
             Section {
                 NavigationLink(value: Route.profile(.statistics)) {
                     Label("За неделю и год", systemImage: "chart.bar.fill")
                 }
             } header: { Text("Статистика прослушиваний") }
+            .collectionRow()
         }
         .profileScreen("Радио")
         .refreshable { await load() }
@@ -111,14 +116,9 @@ private struct TasteSection: View {
     }
 
     private func metric(_ value: String, label: String) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(value).font(.display(28)).monospacedDigit()
-            Text(label).font(.caption).foregroundStyle(Theme.muted)
+        LabeledContent(label) {
+            Text(value).monospacedDigit().foregroundStyle(Theme.accentBright)
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(14)
-        .background(Theme.background.opacity(0.45), in: RoundedRectangle(cornerRadius: 16))
-        .overlay(RoundedRectangle(cornerRadius: 16).stroke(Color.white.opacity(0.08)))
     }
 
     private func bound(_ title: String, value: Binding<Double>, range: ClosedRange<Double>) -> some View {
@@ -161,6 +161,11 @@ private struct PlaybackSection: View {
 
     var body: some View {
         List {
+            CollectionHero(icon: "waveform", label: "Переходы",
+                           title: crossfadeEnabled ? "Плавная смена" : "Без наложения",
+                           detail: crossfadeEnabled ? "Кроссфейд · \(Int(crossfadeSeconds)) с" : "Кроссфейд выключен",
+                           motif: .fade)
+                .collectionHeaderRow()
             Section {
                 Toggle("Мобильный поток (AAC/MP3)", isOn: $mobileStream)
                     .onChange(of: mobileStream) { app.settings.mobileStream = $0 }
@@ -169,6 +174,7 @@ private struct PlaybackSection: View {
             } footer: {
                 Text("Сервер отдаёт перекодированную версию, если она готова, иначе — оригинал. Выключи, чтобы всегда слушать оригинал (FLAC и т. п.).")
             }
+            .collectionRow()
 
             Section {
                 Toggle("Кроссфейд", isOn: $crossfadeEnabled)
@@ -180,6 +186,7 @@ private struct PlaybackSection: View {
                             Spacer()
                             Text("\(Int(crossfadeSeconds)) с").foregroundStyle(Theme.muted).monospacedDigit()
                         }
+                        CrossfadeDiagram(seconds: crossfadeSeconds)
                         Slider(value: $crossfadeSeconds, in: 1...12, step: 1)
                             .onChange(of: crossfadeSeconds) { app.settings.crossfadeSeconds = Int($0) }
                     }
@@ -191,6 +198,7 @@ private struct PlaybackSection: View {
             } footer: {
                 Text("Конец трека плавно перетекает в начало следующего. «Альбомы без наложения» оставляет переходы внутри одного альбома без паузы и без наложения. Вручную переключённый трек сменяется сразу.")
             }
+            .collectionRow()
 
             Section {
                 Toggle("Тактильный отклик", isOn: $haptics)
@@ -200,6 +208,7 @@ private struct PlaybackSection: View {
             } footer: {
                 Text("Лёгкая вибрация при лайке, снятии лайка и дизлайке. Если её нет совсем, проверь в настройках iPhone: «Звуки, тактильные сигналы» → «Системные тактильные сигналы».")
             }
+            .collectionRow()
         }
         .profileScreen("Воспроизведение")
     }
@@ -207,7 +216,19 @@ private struct PlaybackSection: View {
 
 // MARK: - Storage
 
+private struct OpenSavedTracksKey: EnvironmentKey {
+    static let defaultValue: (() -> Void)? = nil
+}
+
+extension EnvironmentValues {
+    var openSavedTracks: (() -> Void)? {
+        get { self[OpenSavedTracksKey.self] }
+        set { self[OpenSavedTracksKey.self] = newValue }
+    }
+}
+
 private struct StorageSection: View {
+    @Environment(\.openSavedTracks) private var openSavedTracks
     @EnvironmentObject var app: AppState
     @EnvironmentObject var offline: OfflineStore
     @State private var prefetchNext = Settings.shared.prefetchNext
@@ -215,6 +236,11 @@ private struct StorageSection: View {
 
     var body: some View {
         List {
+            CollectionHero(icon: "internaldrive", label: "Память устройства",
+                           title: formatBytes(offline.totalBytes),
+                           detail: "\(offline.saved.count) \(tracksWord(offline.saved.count)) на устройстве",
+                           motif: .storage)
+                .collectionHeaderRow()
             Section {
                 Toggle("Сохранять лайкнутые на телефон", isOn: $offline.autoSaveFavorites)
                     .onChange(of: offline.autoSaveFavorites) { on in
@@ -227,17 +253,22 @@ private struct StorageSection: View {
             } footer: {
                 Text("Первое: любимые треки сами скачиваются на телефон (и удаляются, когда снимаешь ♥). Второе: два следующих трека загружаются заранее, чтобы музыка не обрывалась при плохой связи. Выключи — приложение качает только то, что ты сохранил сам.")
             }
+            .collectionRow()
 
             Section {
-                LabeledContent("Сохранено", value: "\(offline.savedTracks.count)")
-                LabeledContent("Занято на телефоне", value: formatBytes(offline.totalBytes))
+                if let openSavedTracks {
+                    Button(action: openSavedTracks) {
+                        Label("Сохранённые", systemImage: "arrow.down.circle")
+                    }
+                }
                 Button("Удалить все сохранённые", role: .destructive) { confirmClear = true }
-                    .disabled(offline.savedTracks.isEmpty)
+                    .disabled(offline.saved.isEmpty)
             } header: {
                 Text("Память")
             } footer: {
                 Text("Без интернета радио само переключается на сохранённые треки, а когда связь вернётся — обратно на онлайн-радио.")
             }
+            .collectionRow()
         }
         .profileScreen("Загрузки и память")
         .confirmationDialog("Удалить все сохранённые треки с телефона?", isPresented: $confirmClear,
@@ -253,12 +284,17 @@ private struct HiddenSection: View {
     @EnvironmentObject var app: AppState
     @State private var rules: [RadioRule] = []
     @State private var loaded = false
+    @State private var failed = false
 
     var body: some View {
         List {
+            CollectionHero(icon: "eye.slash", label: "Правила радио",
+                           title: rulesTitle,
+                           detail: "Треки, альбомы и артисты", motif: .hidden)
+                .collectionHeaderRow()
             Section {
-                if loaded && rules.isEmpty {
-                    Text("Ничего не скрыто").foregroundStyle(Theme.muted)
+                if failed {
+                    Button("Загрузить правила ещё раз") { Task { await load() } }
                 }
                 ForEach(rules) { rule in
                     HStack {
@@ -281,6 +317,7 @@ private struct HiddenSection: View {
             } footer: {
                 Text("Скрыть трек или артиста — в меню трека или «⋯» в плеере.")
             }
+            .collectionRow()
         }
         .profileScreen("Скрыто и реже")
         .refreshable { await load() }
@@ -288,10 +325,18 @@ private struct HiddenSection: View {
     }
 
     private func load() async {
-        if let r = try? await app.api.rules() {
+        let result = try? await app.api.rules()
+        failed = result == nil
+        if let r = result {
             rules = r.filter { ["artist", "track", "song", "album"].contains($0.targetType) }
         }
         loaded = true
+    }
+
+    private var rulesTitle: String {
+        if failed { return "Правила недоступны" }
+        if !loaded { return "Загрузка…" }
+        return rules.isEmpty ? "Нет ограничений" : "Правила · \(rules.count)"
     }
 
     private func ruleTitle(_ rule: RadioRule) -> String {
@@ -318,6 +363,9 @@ private struct ShareSection: View {
 
     var body: some View {
         List {
+            CollectionHero(icon: "waveform", label: "Эфир для друзей",
+                           title: "Твоё радио", detail: "Слушатели не влияют на твой вкус", motif: .broadcast)
+                .collectionHeaderRow()
             Section {
                 ForEach(shares) { share in
                     VStack(alignment: .leading, spacing: 6) {
@@ -351,8 +399,9 @@ private struct ShareSection: View {
                     Label("Новая ссылка на эфир", systemImage: "plus.circle")
                 }
             } footer: {
-                Text("Непрерывный MP3-эфир для VLC или браузера. Слушатели не влияют на твой вкус. Долгое нажатие — копировать, свайп — отозвать.")
+                Text("Непрерывный MP3-эфир для VLC или браузера. Долгое нажатие — копировать, свайп — отозвать.")
             }
+            .collectionRow()
         }
         .profileScreen("Share radio")
         .refreshable { shares = (try? await app.api.shares()) ?? shares }
@@ -388,21 +437,26 @@ private struct ServerSection: View {
 
     var body: some View {
         List {
+            CollectionHero(icon: "network", label: "Соединение",
+                           title: health == nil ? "Сервер Musik" : "Сервер доступен",
+                           detail: "Версия приложения · " + appVersion, motif: .server)
+                .collectionHeaderRow()
             Section("Сервер") {
                 LabeledContent("Адрес", value: app.settings.baseURL)
                 if let h = health {
                     LabeledContent("Версия", value: [h.version, h.apiVersion].compactMap { $0 }.joined(separator: " · "))
                     if let n = h.tracks { LabeledContent("Треков", value: "\(n)") }
                 }
-                LabeledContent("Приложение", value: appVersion)
             }
+            .collectionRow()
             Section {
                 Button("Выйти", role: .destructive) { confirmLogout = true }
             }
+            .collectionRow()
         }
         .profileScreen("Сервер и аккаунт")
-        .refreshable { health = (try? await app.api.health()) ?? health }
-        .task { health = (try? await app.api.health()) ?? health }
+        .refreshable { health = try? await app.api.health() }
+        .task { health = try? await app.api.health() }
         .confirmationDialog("Выйти из аккаунта?", isPresented: $confirmLogout, titleVisibility: .visible) {
             Button("Выйти", role: .destructive) { Task { await app.logout() } }
         }
@@ -413,5 +467,70 @@ private struct ServerSection: View {
         let v = info?["CFBundleShortVersionString"] as? String ?? "?"
         let b = info?["CFBundleVersion"] as? String ?? "?"
         return "\(v) (\(b))"
+    }
+}
+
+private struct ExploreBalance: View {
+    let low: Double
+    let high: Double
+
+    var body: some View {
+        VStack(spacing: 8) {
+            HStack {
+                Text("Знакомое")
+                Spacer()
+                Text("Новое").foregroundStyle(Theme.accentBright)
+            }
+            .font(.caption.weight(.semibold))
+            GeometryReader { proxy in
+                HStack(spacing: 0) {
+                    Theme.muted.frame(width: proxy.size.width * CGFloat(1 - high))
+                    LinearGradient(colors: [Theme.muted, Theme.accentBright],
+                                   startPoint: .leading, endPoint: .trailing)
+                    Theme.accentBright.frame(width: proxy.size.width * CGFloat(low))
+                }
+            }
+            .frame(height: 10)
+            .clipShape(Capsule())
+        }
+        .accessibilityHidden(true)
+    }
+}
+
+private struct CrossfadeDiagram: View {
+    let seconds: Double
+
+    var body: some View {
+        VStack(spacing: 6) {
+            Canvas { context, size in
+                let half = size.width / 2
+                let overlap = half * CGFloat(seconds / 16)
+                for incoming in [false, true] {
+                    let edge = incoming ? size.width : 0
+                    let from = incoming ? half + overlap : half - overlap
+                    let to = incoming ? half - overlap : half + overlap
+                    var curve = Path()
+                    curve.move(to: CGPoint(x: edge, y: 3))
+                    curve.addLine(to: CGPoint(x: from, y: 3))
+                    curve.addCurve(to: CGPoint(x: to, y: size.height - 2),
+                                   control1: CGPoint(x: half, y: 3),
+                                   control2: CGPoint(x: half, y: size.height - 2))
+                    let color = incoming ? Theme.accentBright : Theme.cream
+                    context.stroke(curve, with: .color(color), lineWidth: 2)
+                    curve.addLine(to: CGPoint(x: edge, y: size.height))
+                    curve.closeSubpath()
+                    context.fill(curve, with: .color(color.opacity(0.13)))
+                }
+            }
+            .frame(height: 52)
+            HStack {
+                Text("Текущий")
+                Spacer()
+                Text("Следующий").foregroundStyle(Theme.accentBright)
+            }
+            .font(.caption)
+        }
+        .padding(.top, 8)
+        .accessibilityHidden(true)
     }
 }

@@ -60,7 +60,7 @@ struct SearchView: View {
                     let shown = limited(foundTracks, "tracks")
                     ForEach(Array(shown.enumerated()), id: \.element.id) { i, t in
                         TrackRow(track: t) { play(savedOnly ? foundTracks : shown, at: i) }
-                            .listRowBackground(Color.clear)
+                            .listRowBackground(savedOnly ? CollectionStyle.surface : Color.clear)
                     }
                     more(foundTracks.count, key: "tracks")
                 } header: { header("Треки") }
@@ -69,7 +69,10 @@ struct SearchView: View {
         .listStyle(.insetGrouped)
         .scrollContentBackground(.hidden)
         .scrollDismissesKeyboard(.interactively)
-        .background(Theme.backdrop)
+        .background {
+            if savedOnly { CollectionStyle.backdrop }
+            else { Theme.backdrop }
+        }
         .navigationTitle("Поиск")
         .navigationBarHidden(false)
         .toolbarBackground(Theme.background, for: .navigationBar)

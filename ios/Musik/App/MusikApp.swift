@@ -83,16 +83,17 @@ struct MainView: View {
             }
                 .tabItem { Label("Главная", systemImage: "house.fill") }
                 .tag(0)
-            tab(1) { LibraryView() }
+            tab(1) { LibraryView(openDownloads: openDownloads) }
                 .tabItem { Label("Библиотека", systemImage: "music.note.list") }
                 .tag(1)
-            tab(2) { DownloadsView() }
+            tab(2) { DownloadsView { route in paths[2].append(route) } }
                 .tabItem { Label("Сохранённые", systemImage: "arrow.down.circle.fill") }
                 .tag(2)
             tab(3) { ProfileView() }
                 .tabItem { Label("Профиль", systemImage: "person.crop.circle") }
                 .tag(3)
         }
+        .environment(\.openSavedTracks, openDownloads)
         .sheet(isPresented: $showPlayer) {
             NowPlayingView()
                 .environmentObject(app)
@@ -125,6 +126,11 @@ struct MainView: View {
                 paths[selection].append(route)
             }
         }
+    }
+
+    private func openDownloads() {
+        paths[2] = NavigationPath()
+        selection = 2
     }
 
     /// A shared link: a track starts playing with the player open; an artist or an album

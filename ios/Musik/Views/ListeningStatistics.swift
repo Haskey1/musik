@@ -4,6 +4,7 @@ import SwiftUI
 struct ListeningStatisticsSection: View {
     @EnvironmentObject var app: AppState
     @State private var statistics: ListeningStatistics?
+    @State private var yearly = false
     @State private var loading = false
     @State private var error: String?
 
@@ -11,10 +12,13 @@ struct ListeningStatisticsSection: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
                 if let statistics {
-                    period(statistics.weekly, title: "За неделю",
-                           subtitle: "Время, дослушивания и то, что звучало чаще за последние 7 дней.")
-                    period(statistics.yearly, title: "\(String(statistics.year)) в музыке",
-                           subtitle: "Твои прослушивания с начала года.")
+                    Picker("Период", selection: $yearly) {
+                        Text("Неделя").tag(false)
+                        Text("Год").tag(true)
+                    }
+                    .pickerStyle(.segmented)
+                    period(yearly ? statistics.yearly : statistics.weekly,
+                           title: yearly ? "\(statistics.year) год" : "Последние 7 дней")
                 } else if loading {
                     ProgressView().frame(maxWidth: .infinity).padding(.top, 40)
                 }
@@ -28,81 +32,65 @@ struct ListeningStatisticsSection: View {
             }
             .padding(16)
         }
-        .background(Theme.backdrop)
-        .navigationTitle("Статистика")
-        .navigationBarTitleDisplayMode(.inline)
+        .collectionScreen("Статистика")
         .task { await load() }
         .refreshable { await load() }
     }
 
-    private func period(_ data: ListeningPeriod, title: String, subtitle: String) -> some View {
-        VStack(alignment: .leading, spacing: 16) {
-            Text(title).font(.title2.bold())
-            Text(subtitle).font(.subheadline).foregroundStyle(Theme.muted)
+    private func period(_ data: ListeningPeriod, title: String) -> some View {
+        let rate = Int((data.finishRate * 100).rounded())
+        let peak = max(1, data.tracks.map(\.count).max() ?? 0)
+        return VStack(alignment: .leading, spacing: 15) {
+            CollectionHero(icon: "headphones", label: title,
+                           title: CollectionStyle.duration(data.listenedSeconds),
+                           detail: "Запусков · \(data.plays)     Дослушано · \(rate)%", motif: .wave)
             if data.plays == 0 {
                 Label("Включи музыку — здесь появится твоя статистика", systemImage: "music.note")
                     .foregroundStyle(Theme.muted).padding(.vertical, 12)
-            } else {
-                statistic(duration(data.listenedSeconds), label: "время")
-                statistic("\(Int((data.finishRate * 100).rounded()))%", label: "дослушано")
-                statistic("\(data.plays)", label: "запусков")
-                if !data.tracks.isEmpty {
-                    Divider().padding(.vertical, 4)
-                    Text("Треки").font(.headline)
+            }
+            if !data.tracks.isEmpty {
+                Text("Чаще всего слушал").font(.title3.bold())
+                VStack(spacing: 0) {
                     ForEach(data.tracks) { track in
                         Button {
                             app.player.play(["track_id": track.trackId, "name": track.title])
                         } label: {
-                            VStack(alignment: .leading, spacing: 10) {
-                                Text([track.artist, track.title].filter { !$0.isEmpty }.joined(separator: " — "))
-                                    .font(.subheadline).multilineTextAlignment(.leading)
-                                Text("\(track.count)").font(.caption).foregroundStyle(Theme.muted)
+                            HStack(spacing: 12) {
+                                ArtworkView(trackId: track.trackId, size: 96, fallback: track.title, cornerRadius: 9)
+                                    .frame(width: 44, height: 44)
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text(track.title).font(.subheadline.weight(.semibold))
+                                    Text(track.artist).font(.caption).foregroundStyle(Theme.muted)
+                                    ProgressView(value: Double(track.count), total: Double(peak))
+                                        .tint(Theme.accentBright).accessibilityHidden(true)
+                                }
+                                Text("\(track.count)").font(.subheadline.monospacedDigit())
+                                    .foregroundStyle(Theme.accentBright)
+                                    .accessibilityLabel("Прослушиваний: \(track.count)")
                             }
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(14)
-                            .background(Theme.background.opacity(0.45), in: RoundedRectangle(cornerRadius: 16))
-                            .overlay(RoundedRectangle(cornerRadius: 16).stroke(Color.white.opacity(0.08)))
+                            .multilineTextAlignment(.leading)
+                            .padding(12)
+                            .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
                     }
                 }
-                if !data.artists.isEmpty {
-                    Divider().padding(.vertical, 4)
-                    Text("Артисты").font(.headline)
-                    MoodLayout {
-                        ForEach(data.artists, id: \.artist) { artist in
-                            NavigationLink(value: Route.artist(artist.artist)) {
-                                Text("\(artist.artist) · \(artist.count)")
-                                    .font(.caption).padding(.horizontal, 12).padding(.vertical, 8)
-                                    .background(Theme.background.opacity(0.45), in: Capsule())
-                                    .overlay(Capsule().stroke(Color.white.opacity(0.12)))
-                            }
-                            .buttonStyle(.plain)
+                .collectionPanel()
+            }
+            if !data.artists.isEmpty {
+                Text("Артисты").font(.title3.bold())
+                MoodLayout {
+                    ForEach(data.artists, id: \.artist) { artist in
+                        NavigationLink(value: Route.artist(artist.artist)) {
+                            Text("\(artist.artist) · \(artist.count)")
+                                .font(.subheadline).padding(.horizontal, 12).padding(.vertical, 10)
+                                .collectionPanel()
                         }
+                        .buttonStyle(.plain)
                     }
                 }
             }
         }
-        .padding(20)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Theme.surface, in: RoundedRectangle(cornerRadius: 24))
-    }
-
-    private func statistic(_ value: String, label: String) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(value).font(.display(28)).monospacedDigit()
-            Text(label).font(.caption).foregroundStyle(Theme.muted)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(14)
-        .background(Theme.background.opacity(0.45), in: RoundedRectangle(cornerRadius: 16))
-        .overlay(RoundedRectangle(cornerRadius: 16).stroke(Color.white.opacity(0.08)))
-    }
-
-    private func duration(_ seconds: Double) -> String {
-        let minutes = max(0, Int(seconds / 60))
-        if minutes >= 60 { return "\(minutes / 60) ч \(minutes % 60) мин" }
-        return minutes == 0 && seconds > 0 ? "Меньше минуты" : "\(minutes) мин"
     }
 
     private func load() async {

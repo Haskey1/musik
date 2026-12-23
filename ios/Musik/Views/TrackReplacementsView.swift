@@ -71,6 +71,10 @@ struct TrackReplacementsView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 10) {
                 if let tracks {
+                    let review = tracks.filter { $0.status == "review" }.count
+                    CollectionHero(icon: "arrow.triangle.2.circlepath", label: "Библиотека",
+                                   title: review == 0 ? "Замены треков" : "На проверке · \(review)",
+                                   detail: "Поиск и выбор версий", motif: .versions)
                     if tracks.isEmpty {
                         EmptyHint(text: "Отметь трек с цензурой в плеере, чтобы найти другие версии.")
                     }
@@ -91,7 +95,7 @@ struct TrackReplacementsView: View {
                                     .font(.caption.weight(.semibold))
                                     .foregroundStyle(Theme.muted)
                             }
-                            .warmCard(radius: 16, padding: 11)
+                            .padding(11).collectionPanel()
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
@@ -106,9 +110,7 @@ struct TrackReplacementsView: View {
             }
             .padding(16)
         }
-        .background(Theme.backdrop)
-        .navigationTitle("Замены треков")
-        .navigationBarTitleDisplayMode(.inline)
+        .collectionScreen("Замены треков")
         .refreshable { await load() }
         .task {
             while !Task.isCancelled {
@@ -166,7 +168,7 @@ struct TrackReplacementReview: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
                 if let track {
-                    header(track)
+                    header(track).padding(12).collectionPanel()
                     if !track.isWorking && track.status != "replaced" {
                         versions(track)
                     }
@@ -209,9 +211,7 @@ struct TrackReplacementReview: View {
             .disabled(isChanging)
             .padding(16)
         }
-        .background(Theme.backdrop)
-        .navigationTitle("Проверка версии")
-        .navigationBarTitleDisplayMode(.inline)
+        .collectionScreen("Проверка версии")
         .toolbar(.visible, for: .navigationBar)
         .sheet(isPresented: $showSearch) {
             if let track {
@@ -477,9 +477,7 @@ private struct ReplacementSearch: View {
                 Spacer(minLength: 0)
             }
             .padding(16)
-            .background(Theme.backdrop)
-            .navigationTitle("Ручной поиск")
-            .navigationBarTitleDisplayMode(.inline)
+            .collectionScreen("Ручной поиск")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Закрыть") { dismiss() }.disabled(busy)

@@ -6,16 +6,28 @@ struct DownloadsView: View {
     @EnvironmentObject var player: PlayerController
     @EnvironmentObject var offline: OfflineStore
 
+    let open: (Route) -> Void
+    @Environment(\.dynamicTypeSize) private var typeSize
+
     var body: some View {
         let items = offline.savedTracks
         List {
-            if !items.isEmpty {
-                Text("\(items.count) \(tracksWord(items.count)) · \(formatBytes(offline.totalBytes))")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(Theme.muted)
-                    .listRowBackground(Color.clear)
-                    .listRowSeparator(.hidden)
-                    .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 0, trailing: 16))
+            Section {
+                VStack(spacing: 10) {
+                    CollectionHeader(title: "Сохранённые") {
+                        Button { open(.savedSearch) } label: { Image(systemName: "magnifyingglass").frame(width: 44, height: 44) }
+                            .accessibilityLabel("Поиск в сохранённых")
+                    }
+                    Button { open(.profile(.storage)) } label: {
+                        CollectionHero(icon: "arrow.down.circle", label: "Доступно без сети",
+                                       title: "\(items.count) \(tracksWord(items.count))",
+                                       detail: items.isEmpty ? "Настроить загрузки" :
+                                         CollectionStyle.savedSummary(items, bytes: offline.totalBytes),
+                                       motif: .stack, linked: true)
+                    }
+                    if !items.isEmpty { controls(items) }
+                }
+                .collectionHeaderRow()
             }
             if !player.networkUp || app.offlineLaunch {
                 Label("Нет связи — доступны только сохранённые треки", systemImage: "wifi.slash")
@@ -29,18 +41,6 @@ struct DownloadsView: View {
                     EmptyHint(text: "Пока пусто. Сохрани трек через ••• или поставь ♥ — лайкнутые сохраняются сами.")
                         .listRowBackground(Color.clear)
                 } else {
-                    HStack(spacing: 10) {
-                        Button { play(items, at: 0, shuffle: false) } label: {
-                            Label("Играть", systemImage: "play.fill")
-                        }
-                        .buttonStyle(PrimaryButtonStyle())
-                        Button { play(items, at: 0, shuffle: true) } label: {
-                            Label("Перемешать", systemImage: "shuffle")
-                        }
-                        .buttonStyle(ChipButtonStyle())
-                    }
-                    .listRowBackground(Color.clear)
-
                     ForEach(Array(items.enumerated()), id: \.element.id) { i, s in
                         TrackRow(track: s.track) {
                             play(items, at: i, shuffle: false)
@@ -50,10 +50,12 @@ struct DownloadsView: View {
                                     Label("Удалить", systemImage: "trash")
                                 }
                             }
-                            .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 4, trailing: 16))
-                            .listRowBackground(Color.clear)
-                            .listRowSeparator(.hidden)
+                            .collectionRow()
                     }
+                }
+            } header: {
+                if !items.isEmpty {
+                    Text("Недавно сохранены").font(.headline).textCase(nil).foregroundStyle(Theme.cream)
                 }
             }
 
@@ -64,23 +66,26 @@ struct DownloadsView: View {
                         Text("Загружается: \(offline.downloading.count)").foregroundStyle(Theme.muted)
                     }
                 }
+                .collectionRow()
             }
-
         }
-        .listStyle(.plain)
+        .listStyle(.insetGrouped)
         .resetScrollOnReselect(tab: 2)
-        .scrollContentBackground(.hidden)
-        .background(Theme.backdrop)
-        .toolbarBackground(.hidden, for: .navigationBar)
-        .navigationTitle("Сохранённые")
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            ToolbarItem(placement: .navigationBarTrailing) {
-                NavigationLink(value: Route.savedSearch) {
-                    Label("Поиск в сохранённых", systemImage: "magnifyingglass")
-                        .labelStyle(.iconOnly)
-                }
+        .collectionScreen("Сохранённые", root: true)
+    }
+
+    private func controls(_ items: [SavedTrack]) -> some View {
+        let layout = typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(spacing: 10)) : AnyLayout(HStackLayout(spacing: 10))
+        return layout {
+            Button { play(items, at: 0, shuffle: false) } label: {
+                Label("Играть", systemImage: "play.fill")
             }
+            .buttonStyle(PrimaryButtonStyle())
+            Button { play(items, at: 0, shuffle: true) } label: {
+                Label("Перемешать", systemImage: "shuffle")
+            }
+            .buttonStyle(ChipButtonStyle())
         }
     }
 

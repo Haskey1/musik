@@ -13,6 +13,11 @@ struct LibraryView: View {
     @EnvironmentObject var app: AppState
     @EnvironmentObject var player: PlayerController
 
+    @EnvironmentObject var offline: OfflineStore
+    @Environment(\.dynamicTypeSize) private var typeSize
+    let openDownloads: () -> Void
+    @State private var searching = false
+    @FocusState private var focused: Bool
     @State private var segment: Segment = .tracks
     @State private var query = ""
     @State private var tracks: [Track] = []
@@ -20,34 +25,18 @@ struct LibraryView: View {
     @State private var albums: [AlbumItem] = []
     @State private var favorites = FavoritesResponse()
     @State private var loaded = false
+    @State private var loadFailed = false
 
     var body: some View {
         List {
-            VStack(alignment: .leading, spacing: 3) {
-                Text(segment == .tracks ? "\(filteredTracks.count) \(tracksWord(filteredTracks.count))" : segmentSubtitle)
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(Theme.muted)
-                Text("Вся музыка с твоего сервера")
-                    .font(.caption)
-                    .foregroundStyle(Theme.muted.opacity(0.72))
+            Section {
+                header.collectionHeaderRow()
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .listRowBackground(Color.clear)
-            .listRowSeparator(.hidden)
-
-            Picker("Раздел", selection: $segment) {
-                ForEach(Segment.allCases) { item in
-                    Text(item.rawValue).tag(item)
-                }
-            }
-            .pickerStyle(.segmented)
-            .padding(6)
-            .background(Theme.surfaceHigh.opacity(0.82), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-            .listRowBackground(Color.clear)
-            .listRowSeparator(.hidden)
-
-            if !loaded {
-                ProgressView().frame(maxWidth: .infinity).listRowBackground(Color.clear)
+            if loadFailed {
+                Button("Не удалось загрузить библиотеку. Повторить") { Task { await load() } }
+                    .collectionRow()
+            } else if !loaded {
+                ProgressView().frame(maxWidth: .infinity).collectionRow()
             }
 
             switch segment {
@@ -58,19 +47,86 @@ struct LibraryView: View {
             case .favorites: favoritesSection
             }
         }
-        .listStyle(.plain)
-        .listRowSpacing(6)
+        .listStyle(.insetGrouped)
         .resetScrollOnReselect(tab: 1)
-        .scrollContentBackground(.hidden)
-        .background(Theme.backdrop)
-        .navigationTitle("Библиотека")
-        .navigationBarTitleDisplayMode(.large)
-        .toolbarBackground(Theme.background.opacity(0.94), for: .navigationBar)
-        .searchable(text: $query, prompt: "Найти в библиотеке")
+        .collectionScreen("Библиотека", root: true)
+        .scrollDismissesKeyboard(.interactively)
         .refreshable { await load() }
         .task { if !loaded { await load() } }
         .onChange(of: app.homeRevision) { _ in Task { await loadFavorites() } }
         .onChange(of: app.offlineLaunch) { offline in if !offline { Task { await load() } } }
+    }
+
+    private var catalogTitle: String {
+        if loaded { return "\(tracks.count) \(tracksWord(tracks.count))" }
+        return loadFailed ? "Нет данных" : "Загрузка…"
+    }
+
+    private var header: some View {
+        VStack(spacing: 10) {
+            CollectionHeader(title: "Библиотека") {
+                Button {
+                    searching.toggle()
+                    if !searching { query = "" }
+                } label: {
+                    Image(systemName: searching ? "xmark" : "magnifyingglass").frame(width: 44, height: 44)
+                }
+                .accessibilityLabel(searching ? "Закрыть поиск" : "Найти в библиотеке")
+            }
+            if searching {
+                TextField("Найти в библиотеке", text: $query)
+                    .focused($focused)
+                    .autocorrectionDisabled()
+                    .textInputAutocapitalization(.never)
+                    .submitLabel(.search)
+                    .padding(12)
+                    .collectionPanel()
+                    .onAppear { focused = true }
+            } else {
+                Button { segment = .all } label: {
+                    CollectionHero(icon: "music.note.list", label: "В коллекции",
+                                   title: catalogTitle,
+                                   detail: "Артисты · \(artists.count)     Альбомы · \(albums.count)", linked: true)
+                }
+                let layout = typeSize.isAccessibilitySize
+                    ? AnyLayout(VStackLayout(spacing: 8)) : AnyLayout(HStackLayout(spacing: 8))
+                layout {
+                    Button { segment = .favorites } label: {
+                        let count = favorites.tracks?.count ?? 0
+                        CollectionShortcut(icon: "heart", title: "Любимое", subtitle: "\(count) \(tracksWord(count))")
+                    }
+                    Button(action: openDownloads) {
+                        let count = offline.saved.count
+                        CollectionShortcut(icon: "arrow.down.circle", title: "На устройстве",
+                                           subtitle: "\(count) \(tracksWord(count))")
+                    }
+                }
+            }
+            ViewThatFits(in: .horizontal) {
+                segments
+                ScrollView(.horizontal, showsIndicators: false) { segments }
+            }
+            .padding(4)
+            .background(Theme.surfaceHigh, in: RoundedRectangle(cornerRadius: 14))
+        }
+    }
+
+    private var segments: some View {
+        HStack(spacing: 0) {
+            ForEach(Segment.allCases) { item in
+                Button { segment = item } label: {
+                    Text(item.rawValue)
+                        .font(.caption.weight(.semibold))
+                        .fixedSize()
+                        .padding(.horizontal, 5)
+                        .frame(maxWidth: .infinity, minHeight: 40)
+                        .background(segment == item ? Color(hex: 0x62402A) : .clear,
+                                    in: RoundedRectangle(cornerRadius: 10))
+                        .contentShape(Rectangle())
+                }
+                .accessibilityAddTraits(segment == item ? .isSelected : [])
+            }
+        }
     }
 
     // MARK: Sections
@@ -78,25 +134,33 @@ struct LibraryView: View {
     @ViewBuilder
     private var tracksSection: some View {
         let list = filteredTracks
-        ForEach(Array(list.enumerated()), id: \.element.id) { i, t in
-            TrackRow(track: t) { playFromLibrary(list, at: i) }
-                .listRowInsets(EdgeInsets(top: 3, leading: 16, bottom: 3, trailing: 16))
-                .listRowBackground(Color.clear)
-                .listRowSeparator(.hidden)
+        Section {
+            ForEach(Array(list.enumerated()), id: \.element.id) { i, t in
+                TrackRow(track: t) { playFromLibrary(list, at: i) }
+                    .collectionRow()
+            }
+        } header: {
+            if !list.isEmpty {
+                allHeader(query.isEmpty ? "Недавно добавлены" : "Найдено · \(list.count)")
+            }
         }
         if loaded && list.isEmpty {
-            EmptyHint(text: query.isEmpty ? "Треков нет" : "Ничего не найдено").listRowBackground(Color.clear)
+            EmptyHint(text: query.isEmpty ? "Треков нет" : "Ничего не найдено").collectionRow()
         }
     }
 
     @ViewBuilder
     private var artistsSection: some View {
-        ForEach(artists.filter { matches($0.artist) }) { artistRow($0) }
+        let found = artists.filter { matches($0.artist) }
+        ForEach(found) { artistRow($0) }
+        if loaded && found.isEmpty { EmptyHint(text: "Ничего не найдено").collectionRow() }
     }
 
     @ViewBuilder
     private var albumsSection: some View {
-        ForEach(albums.filter { matches($0.album) || matches($0.artist ?? "") }) { albumRow($0) }
+        let found = albums.filter { matches($0.album) || matches($0.artist ?? "") }
+        ForEach(found) { albumRow($0) }
+        if loaded && found.isEmpty { EmptyHint(text: "Ничего не найдено").collectionRow() }
     }
 
     /// «Все»: one search over artists, albums and tracks. Each block is a short preview
@@ -124,18 +188,18 @@ struct LibraryView: View {
                 let shown = Array(foundTracks.prefix(limit * 2))
                 ForEach(Array(shown.enumerated()), id: \.element.id) { i, t in
                     TrackRow(track: t) { playFromLibrary(shown, at: i) }
-                        .listRowBackground(Color.clear)
+                        .collectionRow()
                 }
                 showAll("Все треки", count: foundTracks.count, shown: limit * 2, segment: .tracks)
             } header: { allHeader("Треки") }
         }
         if loaded && foundArtists.isEmpty && foundAlbums.isEmpty && foundTracks.isEmpty {
-            EmptyHint(text: query.isEmpty ? "Библиотека пуста" : "Ничего не найдено").listRowBackground(Color.clear)
+            EmptyHint(text: query.isEmpty ? "Библиотека пуста" : "Ничего не найдено").collectionRow()
         }
     }
 
     private func allHeader(_ title: String) -> some View {
-        Text(title).font(.title3.weight(.bold)).foregroundStyle(Color.primary).textCase(nil)
+        Text(title).font(.title3.weight(.bold)).foregroundStyle(Theme.cream).textCase(nil)
     }
 
     @ViewBuilder
@@ -149,13 +213,13 @@ struct LibraryView: View {
                 }
                 .foregroundStyle(Theme.accent)
             }
-            .listRowBackground(Color.clear)
+            .collectionRow()
         }
     }
 
-    private func artistRow(_ a: ArtistItem) -> some View { ArtistListRow(artist: a) }
+    private func artistRow(_ a: ArtistItem) -> some View { ArtistListRow(artist: a).collectionRow() }
 
-    private func albumRow(_ a: AlbumItem) -> some View { AlbumListRow(album: a) }
+    private func albumRow(_ a: AlbumItem) -> some View { AlbumListRow(album: a).collectionRow() }
 
     @ViewBuilder
     private var favoritesSection: some View {
@@ -164,15 +228,15 @@ struct LibraryView: View {
             ForEach(favTracks) { t in
                 TrackRow(track: t) { player.playMix("favorites", startTrackId: t.id) }
             }
-            if favTracks.isEmpty { EmptyHint(text: "Жми ♥ на треке") }
+            if favTracks.isEmpty { EmptyHint(text: query.isEmpty ? "Жми ♥ на треке" : "Ничего не найдено") }
         }
-        .listRowBackground(Color.clear)
+        .collectionRow()
         Section("Артисты") {
             ForEach((favorites.artists ?? []).filter { matches($0.artist) }) { a in
                 NavigationLink(a.artist, value: Route.artist(a.artist))
             }
         }
-        .listRowBackground(Color.clear)
+        .collectionRow()
         Section("Альбомы") {
             ForEach((favorites.albums ?? []).filter { matches($0.album) }) { a in
                 NavigationLink(value: Route.album(artist: a.artist, album: a.album)) {
@@ -183,12 +247,12 @@ struct LibraryView: View {
                 }
             }
         }
-        .listRowBackground(Color.clear)
+        .collectionRow()
     }
 
     // MARK: Helpers
 
-    private var filteredTracks: [Track] { tracks.filter { matchesTrack($0) } }
+    private var filteredTracks: [Track] { query.isEmpty ? tracks : tracks.filter { matchesTrack($0) } }
 
     private func matches(_ s: String) -> Bool {
         let q = query.trimmingCharacters(in: .whitespaces)
@@ -197,23 +261,6 @@ struct LibraryView: View {
 
     private func matchesTrack(_ t: Track) -> Bool {
         matches(t.title ?? "") || matches(t.artist ?? "") || matches(t.album ?? "")
-    }
-
-    private var segmentSubtitle: String {
-        switch segment {
-        case .artists: return "\(artists.count) артистов"
-        case .albums: return "\(albums.count) альбомов"
-        case .favorites: return "Любимое"
-        case .all: return "Треки, артисты и альбомы"
-        case .tracks: return ""
-        }
-    }
-
-    private func tracksWord(_ n: Int) -> String {
-        let m10 = n % 10, m100 = n % 100
-        if m10 == 1 && m100 != 11 { return "трек" }
-        if (2...4).contains(m10) && !(12...14).contains(m100) { return "трека" }
-        return "треков"
     }
 
     /// Plays the visible list from the tapped row, so playback continues through it.
@@ -255,18 +302,24 @@ struct LibraryView: View {
         async let ar = try? api.artists()
         async let al = try? api.albums()
         async let f = try? api.favorites()
-        tracks = await t ?? tracks
-        // Artists come from the same track list as the Tracks tab (as on the web), so
-        // every artist found there is found here too; the server's list only has
-        // tracks the radio index already holds.
-        let grouped = Self.groupArtists(tracks)
-        artists = grouped.isEmpty ? (await ar ?? artists) : grouped
+        // The catalog endpoint returns ascending track IDs. Reverse once, keeping
+        // the current order intact when a refresh fails.
+        let catalog = await t
+        loadFailed = catalog == nil
+        if let catalog {
+            // Derive covers in catalog order, as before. The radio index can omit artists.
+            let grouped = Self.groupArtists(catalog)
+            tracks = Array(catalog.reversed())
+            artists = grouped.isEmpty ? (await ar ?? artists) : grouped
+            loaded = true
+        } else if artists.isEmpty {
+            artists = await ar ?? artists
+        }
         albums = await al ?? albums
         favorites = await f ?? favorites
-        loaded = true
     }
 
     private func loadFavorites() async {
-        if let f = try? await app.api.favorites() { favorites = f }
+        favorites = (try? await app.api.favorites()) ?? favorites
     }
 }
