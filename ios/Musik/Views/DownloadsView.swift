@@ -87,11 +87,4 @@ struct DownloadsView: View {
     private func play(_ items: [SavedTrack], at index: Int, shuffle: Bool) {
         player.playOffline(items.map(\.track), startAt: index, shuffle: shuffle)
     }
-
-    private func tracksWord(_ n: Int) -> String {
-        let m10 = n % 10, m100 = n % 100
-        if m10 == 1 && m100 != 11 { return "трек" }
-        if (2...4).contains(m10) && !(12...14).contains(m100) { return "трека" }
-        return "треков"
-    }
 }

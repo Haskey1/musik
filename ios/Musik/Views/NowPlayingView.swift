@@ -436,7 +436,7 @@ private struct CensoredTrackButton: View {
                 defer { submitting = false }
                 do {
                     try await app.api.addCensoredTrack(trackId: trackId)
-                    app.show("Трек добавлен в список /censored")
+                    app.show("Трек отмечен. Версии появятся в «Заменах треков»")
                 } catch {
                     app.show(error)
                 }

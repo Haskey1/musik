@@ -14,6 +14,7 @@ struct SavedTrack: Codable, Identifiable, Hashable {
     var savedAt: Date
     /// Saved automatically because the track was liked; removed again when the like goes.
     var auto: Bool
+    var replacementRevision: String? = nil
 
     var track: Track {
         Track(id: id, artist: artist, title: title, album: album, duration: duration)
@@ -47,6 +48,8 @@ final class OfflineStore: ObservableObject {
     private var prefetched: [Int: URL] = [:]
     private var prefetching: Set<Int> = []
     private var prefetchProtected: Set<Int> = []
+    private var replacementRevisions: [Int: String] = [:]
+    private var refreshingReplacements: Set<Int> = []
     private var pending: [(track: Track, auto: Bool)] = []
     private var worker: Task<Void, Never>?
     private let prefetchLimit = 8
@@ -161,6 +164,41 @@ final class OfflineStore: ObservableObject {
         for s in saved.values where s.auto && !ids.contains(s.id) { remove(s.id) }
     }
 
+    /// Keep a user's saved copy playable until the replacement finishes downloading.
+    func refreshReplacedTrack(_ id: Int, duration: Double, revision: String) {
+        guard !revision.isEmpty else { return }
+        if replacementRevisions[id] != revision {
+            replacementRevisions[id] = revision
+            if let cached = prefetched.removeValue(forKey: id) {
+                try? FileManager.default.removeItem(at: cached)
+            }
+        }
+        guard let old = saved[id], old.replacementRevision != revision,
+              refreshingReplacements.insert(id).inserted else { return }
+        Task { [weak self] in
+            guard let self else { return }
+            defer { self.refreshingReplacements.remove(id) }
+            guard let file = await self.fetchAudio(old.track, into: self.savedDir, revision: revision) else { return }
+            guard var current = self.saved[id], current.file == old.file,
+                  self.replacementRevisions[id] == revision else {
+                try? FileManager.default.removeItem(at: file)
+                return
+            }
+            current.file = file.lastPathComponent
+            current.duration = duration
+            current.bytes = (try? FileManager.default.attributesOfItem(atPath: file.path)[.size] as? Int64) ?? 0
+            current.replacementRevision = revision
+            let previous = self.saved[id]
+            self.saved[id] = current
+            guard self.writeIndex() else {
+                self.saved[id] = previous
+                try? FileManager.default.removeItem(at: file)
+                return
+            }
+            try? FileManager.default.removeItem(at: self.savedDir.appendingPathComponent(old.file))
+        }
+    }
+
     private func runQueue() {
         guard worker == nil else { return }
         worker = Task { [weak self] in
@@ -185,7 +223,7 @@ final class OfflineStore: ObservableObject {
                 return
             }
         }
-        guard let file = await fetchAudio(track, into: savedDir) else {
+        guard let file = await fetchAudio(track, into: savedDir, revision: replacementRevisions[track.id]) else {
             if !auto { AppToast.show("Не удалось сохранить «\(track.displayTitle)»") }
             return
         }
@@ -217,11 +255,16 @@ final class OfflineStore: ObservableObject {
         if let currentID { prefetchProtected.insert(currentID) }
         for track in tracks where playableURL(track.id) == nil && !prefetching.contains(track.id) {
             prefetching.insert(track.id)
+            let revision = replacementRevisions[track.id]
             Task(priority: .utility) { [weak self] in
                 guard let self else { return }
-                if let file = await self.fetchAudio(track, into: self.prefetchDir) {
-                    self.prefetched[track.id] = file
-                    self.trimPrefetch(keeping: self.prefetchProtected)
+                if let file = await self.fetchAudio(track, into: self.prefetchDir, revision: revision) {
+                    if self.replacementRevisions[track.id] == revision {
+                        self.prefetched[track.id] = file
+                        self.trimPrefetch(keeping: self.prefetchProtected)
+                    } else {
+                        try? FileManager.default.removeItem(at: file)
+                    }
                 }
                 self.prefetching.remove(track.id)
             }
@@ -246,8 +289,13 @@ final class OfflineStore: ObservableObject {
 
     /// Downloads the track's stream into `dir` as "<id>.<ext>"; the extension comes from
     /// the response type, because AVPlayer recognises local files by it.
-    private func fetchAudio(_ track: Track, into dir: URL) async -> URL? {
-        guard let api, let url = api.streamURL(for: track) else { return nil }
+    private func fetchAudio(_ track: Track, into dir: URL, revision: String? = nil) async -> URL? {
+        guard let api, let stream = api.streamURL(for: track) else { return nil }
+        var url = stream
+        if let revision, var components = URLComponents(url: stream, resolvingAgainstBaseURL: false) {
+            components.queryItems = (components.queryItems ?? []) + [.init(name: "revision", value: revision)]
+            url = components.url ?? stream
+        }
         do {
             let (tmp, resp) = try await api.download(from: url, timeout: 60)
             defer { try? FileManager.default.removeItem(at: tmp) }
@@ -256,7 +304,8 @@ final class OfflineStore: ObservableObject {
             let mime = http.mimeType?.lowercased()
             guard mime?.hasPrefix("text/") != true, mime != "application/json" else { return nil }
             let ext = Self.fileExtension(mime: http.mimeType, url: url)
-            let dest = dir.appendingPathComponent("\(track.id).\(ext)")
+            let filename = revision != nil && dir == savedDir ? "\(track.id)-\(UUID().uuidString)" : String(track.id)
+            let dest = dir.appendingPathComponent("\(filename).\(ext)")
             try? FileManager.default.removeItem(at: dest)
             try FileManager.default.moveItem(at: tmp, to: dest)
             return dest
@@ -291,9 +340,15 @@ final class OfflineStore: ObservableObject {
             .map { ($0.id, $0) })
     }
 
-    private func writeIndex() {
-        guard let data = try? JSONEncoder().encode(Array(saved.values)) else { return }
-        try? data.write(to: indexURL, options: .atomic)
+    @discardableResult
+    private func writeIndex() -> Bool {
+        do {
+            let data = try JSONEncoder().encode(Array(saved.values))
+            try data.write(to: indexURL, options: .atomic)
+            return true
+        } catch {
+            return false
+        }
     }
 }
 
@@ -306,4 +361,11 @@ enum AppToast {
 
 func formatBytes(_ bytes: Int64) -> String {
     ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
+}
+
+func tracksWord(_ n: Int) -> String {
+    let m10 = n % 10, m100 = n % 100
+    if m10 == 1 && m100 != 11 { return "трек" }
+    if (2...4).contains(m10) && !(12...14).contains(m100) { return "трека" }
+    return "треков"
 }

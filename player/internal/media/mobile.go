@@ -3,6 +3,7 @@ package media
 import (
 	"bytes"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"os"
@@ -166,6 +167,10 @@ func (s *Service) ensureMobileFile(id int64, srcPath string) (path, ctype string
 }
 
 func (s *Service) transcodeMobile(src, dst, format string) error {
+	original, err := os.Stat(src)
+	if err != nil {
+		return err
+	}
 	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
 		return err
 	}
@@ -216,6 +221,11 @@ func (s *Service) transcodeMobile(src, dst, format string) error {
 		_ = os.Remove(tmp)
 		return fmt.Errorf("ffmpeg mobile: empty output")
 	}
+	current, err := os.Stat(src)
+	if err != nil || !os.SameFile(original, current) || !original.ModTime().Equal(current.ModTime()) {
+		_ = os.Remove(tmp)
+		return fmt.Errorf("source changed during mobile transcode")
+	}
 	if err := os.Rename(tmp, dst); err != nil {
 		_ = os.Remove(tmp)
 		return err
@@ -240,9 +250,10 @@ const warmCacheBytes = 64 << 20
 var sharedWarm = newStreamWarm(warmCacheBytes)
 
 type warmEntry struct {
-	bytes []byte
-	ctype string
-	mtime time.Time
+	bytes       []byte
+	ctype       string
+	mtime       time.Time
+	sourceMtime time.Time
 }
 
 func newStreamWarm(maxBytes int) *streamWarm {
@@ -292,24 +303,38 @@ func (cache *streamWarm) put(id int64, entry warmEntry) {
 	}
 }
 
-func (s *Service) loadWarmFromFile(id int64, path, ctype string) {
-	raw, err := os.ReadFile(path)
+func (s *Service) loadWarmFromFile(id int64, srcPath, path, ctype string) {
+	source, err := os.Stat(srcPath)
+	if err != nil {
+		return
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return
+	}
+	defer file.Close()
+	cached, err := file.Stat()
+	if err != nil || cached.ModTime().Before(source.ModTime()) || cached.Size() > warmCacheBytes {
+		return
+	}
+	raw, err := io.ReadAll(io.LimitReader(file, warmCacheBytes+1))
 	if err != nil || len(raw) == 0 {
 		return
 	}
-	st, _ := os.Stat(path)
-	mtime := time.Now()
-	if st != nil {
-		mtime = st.ModTime()
+	s.warm.put(id, warmEntry{bytes: raw, ctype: ctype, mtime: cached.ModTime(), sourceMtime: source.ModTime()})
+}
+
+func (s *Service) freshWarm(id int64, srcPath string) (warmEntry, bool) {
+	entry, ok := s.warm.get(id)
+	if !ok {
+		return entry, false
 	}
-	s.warm.put(id, warmEntry{bytes: raw, ctype: ctype, mtime: mtime})
+	source, err := os.Stat(srcPath)
+	return entry, err == nil && source.ModTime().Equal(entry.sourceMtime)
 }
 
 func (s *Service) ensureWarm(id int64) {
 	if id == 0 {
-		return
-	}
-	if _, ok := s.warm.get(id); ok {
 		return
 	}
 	file, ok := s.files(id)
@@ -317,12 +342,15 @@ func (s *Service) ensureWarm(id int64) {
 		return
 	}
 	src := file.Path
+	if _, ok := s.freshWarm(id, src); ok {
+		return
+	}
 	path, ctype, err := s.ensureMobileFile(id, src)
 	if err != nil {
 		log.Printf("warm track %d: %v", id, err)
 		return
 	}
-	s.loadWarmFromFile(id, path, ctype)
+	s.loadWarmFromFile(id, src, path, ctype)
 }
 
 // Warm asynchronously prepares the given tracks for mobile streaming.
@@ -354,13 +382,13 @@ func serveFile(w http.ResponseWriter, r *http.Request, path, ctype string) {
 }
 
 func (s *Service) serveMobileCached(w http.ResponseWriter, r *http.Request, id int64, srcPath string) bool {
-	if entry, ok := s.warm.get(id); ok && len(entry.bytes) > 0 {
+	if entry, ok := s.freshWarm(id, srcPath); ok && len(entry.bytes) > 0 {
 		w.Header().Set("Content-Type", entry.ctype)
 		http.ServeContent(w, r, "track"+strconv.FormatInt(id, 10), entry.mtime, bytes.NewReader(entry.bytes))
 		return true
 	}
 	if path, ctype, ok := s.lookupMobileCache(id, srcPath); ok {
-		go s.loadWarmFromFile(id, path, ctype)
+		go s.loadWarmFromFile(id, srcPath, path, ctype)
 		serveFile(w, r, path, ctype)
 		return true
 	}

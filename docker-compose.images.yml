@@ -45,7 +45,7 @@ services:
       MUSIK_NIGHTLY_MIXES_TIMEZONE: ${MUSIK_NIGHTLY_MIXES_TIMEZONE:-UTC}
     volumes:
       - musik-data:/data
-      - ${MUSIK_LIBRARY:-./data/music}:/music:ro
+      - ${MUSIK_LIBRARY:-./data/music}:/music
     depends_on:
       migrate:
         condition: service_completed_successfully

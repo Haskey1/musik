@@ -292,7 +292,7 @@ def test_home_postgres_v8_upgrade_preserves_owned_data(empty_postgres_database, 
         conn.execute(text("INSERT INTO favorites(profile_id,track_id,added_at,position) VALUES (:p,1,'now',0)"), {'p': profile})
         conn.execute(text("INSERT INTO external_identities(issuer,subject,user_id,created_at) VALUES ('https://issuer.test','subject',:u,'now')"), {'u': user})
         conn.execute(text("INSERT INTO device_tokens(id,secret_hash,user_id,profile_id,name,created_at,expires_at) VALUES ('device','test-hash',:u,:p,'Device','now','2099')"), {'u': user, 'p': profile})
-        for table in ('artist_photos', 'artwork_lookups', 'playback_state', 'censored_tracks'):
+        for table in ('artist_photos', 'artwork_lookups', 'playback_state', 'censored_tracks', 'track_replacements'):
             conn.execute(text(f'DROP TABLE {table}'))
         for column in ('is_remaster', 'artist_segments', 'album_artist', 'is_compilation'):
             conn.execute(text(f'ALTER TABLE tracks DROP COLUMN {column}'))
@@ -302,7 +302,7 @@ def test_home_postgres_v8_upgrade_preserves_owned_data(empty_postgres_database, 
         assert migrate_database(url, tmp_path / 'unused.db') == LATEST_SCHEMA_VERSION
         assert migrate_database(url, tmp_path / 'unused.db') == LATEST_SCHEMA_VERSION
         with engine.connect() as conn:
-            assert conn.scalar(text('SELECT version_num FROM alembic_version')) == 'musik_15'
+            assert conn.scalar(text('SELECT version_num FROM alembic_version')) == 'musik_16'
             assert conn.execute(text('SELECT title,is_remaster,is_compilation FROM tracks')).one() == ('Preserved', 0, 0)
             assert conn.execute(text('SELECT profile_id,track_id FROM favorites')).one() == (profile, 1)
             assert conn.execute(text('SELECT profile_id,track_id FROM listening_history')).one() == (profile, 1)

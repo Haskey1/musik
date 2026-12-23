@@ -11,6 +11,7 @@ from typing import Any
 from urllib.parse import urlparse
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from musik import track_replacements
 from musik.config import get_settings
 from musik.db import ensure_db
 from musik.db.migrations import LATEST_SCHEMA_VERSION
@@ -21,6 +22,7 @@ log = logging.getLogger(__name__)
 
 _poll_stop = threading.Event()
 _poll_thread: threading.Thread | None = None
+_replacement_thread: threading.Thread | None = None
 
 
 def enqueue_nightly_mixes_if_due(now: datetime | None = None) -> dict[str, Any] | None:
@@ -166,7 +168,7 @@ def _poll_loop(poll_sec: float) -> None:
 
 
 def start_background_poll(poll_sec: float | None = None) -> None:
-    global _poll_thread
+    global _poll_thread, _replacement_thread
     settings = get_settings()
     interval = poll_sec if poll_sec is not None else settings.worker_poll_sec
     if _poll_thread is not None and _poll_thread.is_alive():
@@ -179,12 +181,18 @@ def start_background_poll(poll_sec: float | None = None) -> None:
         daemon=True,
     )
     _poll_thread.start()
+    _replacement_thread = threading.Thread(
+        target=track_replacements.poll, args=(_poll_stop, interval), name="musik-track-replacements", daemon=True,
+    )
+    _replacement_thread.start()
 
 
 def stop_background_poll() -> None:
     _poll_stop.set()
     if _poll_thread is not None:
         _poll_thread.join(timeout=2.0)
+    if _replacement_thread is not None:
+        _replacement_thread.join(timeout=2.0)
 
 
 def parse_addr(addr: str) -> tuple[str, int]:

@@ -6,7 +6,7 @@ CREATE TABLE alembic_version (
 	version_num VARCHAR(32) NOT NULL,
 	CONSTRAINT alembic_version_pkc PRIMARY KEY (version_num)
 );
-INSERT INTO "alembic_version" VALUES('musik_15');
+INSERT INTO "alembic_version" VALUES('musik_16');
 CREATE TABLE artist_photos (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             name_key TEXT NOT NULL UNIQUE,
@@ -755,4 +755,14 @@ INSERT INTO "sqlite_sequence" VALUES('recommendation_impressions',0);
 INSERT INTO "sqlite_sequence" VALUES('user_profile_snapshots',0);
 COMMIT;
 PRAGMA foreign_keys = ON;
-PRAGMA user_version = 15;
+CREATE TABLE IF NOT EXISTS track_replacements (
+    track_id BIGINT NOT NULL PRIMARY KEY REFERENCES tracks(id) ON DELETE CASCADE,
+    mark TEXT NOT NULL,
+    status TEXT NOT NULL,
+    candidates TEXT NOT NULL DEFAULT '[]',
+    selected INTEGER,
+    revision TEXT NOT NULL DEFAULT '',
+    lease_until BIGINT NOT NULL DEFAULT 0,
+    updated_at TEXT NOT NULL
+);
+PRAGMA user_version = 16;

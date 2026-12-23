@@ -30,6 +30,83 @@
       }
     },
     "schemas": {
+      "TrackReplacement": {
+        "type": "object",
+        "required": [
+          "track_id",
+          "artist",
+          "title",
+          "duration",
+          "status",
+          "revision",
+          "candidates"
+        ],
+        "properties": {
+          "track_id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "artist": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "duration": {
+            "type": "number"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "queued",
+              "searching",
+              "review",
+              "not_found",
+              "search_failed",
+              "rejected",
+              "applying",
+              "apply_failed",
+              "replaced"
+            ]
+          },
+          "revision": {
+            "type": "string"
+          },
+          "selected": {
+            "type": "integer"
+          },
+          "candidates": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "id",
+                "title",
+                "source",
+                "format",
+                "duration"
+              ],
+              "properties": {
+                "id": {
+                  "type": "integer"
+                },
+                "title": {
+                  "type": "string"
+                },
+                "source": {
+                  "type": "string"
+                },
+                "format": {
+                  "type": "string"
+                },
+                "duration": {
+                  "type": "number"
+                }
+              }
+            }
+          }
+        }
+      },
       "RadioPlaybackHint": {
         "type": "object",
         "properties": {
@@ -1765,6 +1842,177 @@
           },
           "400": {
             "description": "Invalid track ID"
+          }
+        }
+      }
+    },
+    "/api/track-replacements": {
+      "get": {
+        "summary": "List track replacements for a catalog administrator",
+        "responses": {
+          "200": {
+            "description": "Replacement queue",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "tracks"
+                  ],
+                  "properties": {
+                    "tracks": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/TrackReplacement"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Administrator required"
+          }
+        }
+      }
+    },
+    "/api/track-replacements/{id}": {
+      "parameters": [
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "integer",
+            "minimum": 1,
+            "format": "int64"
+          }
+        }
+      ],
+      "get": {
+        "summary": "Get the status and candidates for a track replacement",
+        "responses": {
+          "200": {
+            "description": "Track replacement",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TrackReplacement"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Administrator required"
+          },
+          "404": {
+            "description": "Replacement unavailable"
+          }
+        }
+      },
+      "post": {
+        "summary": "Approve, reject or retry a track replacement",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "action",
+                  "revision"
+                ],
+                "properties": {
+                  "action": {
+                    "type": "string",
+                    "enum": [
+                      "approve",
+                      "reject",
+                      "retry_search",
+                      "retry_apply"
+                    ]
+                  },
+                  "revision": {
+                    "type": "string"
+                  },
+                  "candidate_id": {
+                    "type": "integer",
+                    "minimum": 1
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Action accepted"
+          },
+          "400": {
+            "description": "Invalid action or candidate"
+          },
+          "403": {
+            "description": "Administrator required"
+          },
+          "409": {
+            "description": "Replacement revision or status changed"
+          }
+        }
+      }
+    },
+    "/api/track-replacements/{id}/preview/{revision}/{candidate}": {
+      "parameters": [
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "integer",
+            "minimum": 1,
+            "format": "int64"
+          }
+        },
+        {
+          "name": "revision",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "candidate",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "integer",
+            "minimum": 1
+          }
+        }
+      ],
+      "get": {
+        "summary": "Stream a candidate in review",
+        "responses": {
+          "200": {
+            "description": "AAC preview",
+            "content": {
+              "audio/mp4": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "206": {
+            "description": "Requested audio range"
+          },
+          "403": {
+            "description": "Administrator required"
+          },
+          "404": {
+            "description": "Preview unavailable"
           }
         }
       }

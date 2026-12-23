@@ -6,15 +6,19 @@ struct ProfileSectionView: View {
     let section: ProfileSection
 
     var body: some View {
-        switch section {
-        case .taste: TasteSection()
-        case .statistics: ListeningStatisticsSection()
-        case .playback: PlaybackSection()
-        case .storage: StorageSection()
-        case .hidden: HiddenSection()
-        case .share: ShareSection()
-        case .server: ServerSection()
+        Group {
+            switch section {
+            case .taste: TasteSection()
+            case .statistics: ListeningStatisticsSection()
+            case .playback: PlaybackSection()
+            case .storage: StorageSection()
+            case .hidden: HiddenSection()
+            case .share: ShareSection()
+            case .server: ServerSection()
+            case .replacements: TrackReplacementsView()
+            }
         }
+        .toolbar(.visible, for: .navigationBar)
     }
 }
 

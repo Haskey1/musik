@@ -184,6 +184,46 @@ func TestMultiUserDeviceTokensPreserveLegacyBearerContractAndScope(t *testing.T)
 		t.Fatalf("empty shared list=%s", emptyList.Body.String())
 	}
 
+	const replacementsPath = "/api/track-replacements"
+	const revision = "f2d10b6bc3a743fd8e811d6dc5e5c814"
+	check(call(http.MethodGet, replacementsPath, "", "", "", phone.Token), http.StatusOK)
+	if _, err := store.DB.Exec(`DELETE FROM user_roles WHERE user_id = ? AND role = 'admin'`, userA); err != nil {
+		t.Fatal(err)
+	}
+	check(call(http.MethodGet, replacementsPath, "", "", "", phone.Token), http.StatusForbidden)
+	if _, err := store.DB.Exec(`INSERT INTO user_roles(user_id,role) VALUES (?,'admin')`, userA); err != nil {
+		t.Fatal(err)
+	}
+	check(call(http.MethodPost, censoredPath, censoredTrack, "", "", phone.Token), http.StatusOK)
+	if _, err := store.DB.Exec(`
+		INSERT INTO track_replacements(track_id, mark, status, candidates, revision, updated_at)
+		SELECT track_id, added_at, 'review',
+		       '[{"id":1,"title":"Candidate","source":"test","format":"M4A","duration":36}]', ?, added_at
+		FROM censored_tracks WHERE track_id = 11`, revision); err != nil {
+		t.Fatal(err)
+	}
+	previewDir := filepath.Join(dir, "track-replacements", "11", revision, "1")
+	if err := os.MkdirAll(previewDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(previewDir, "preview.m4a"), []byte("abcdef"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	preview := httptest.NewRequest(http.MethodGet, "https://musik.test"+replacementsPath+"/11/preview/"+revision+"/1", nil)
+	preview.Header.Set("Authorization", "Bearer "+phone.Token)
+	preview.Header.Set("Range", "bytes=1-3")
+	audio := httptest.NewRecorder()
+	handler.ServeHTTP(audio, preview)
+	check(audio, http.StatusPartialContent)
+	if audio.Body.String() != "bcd" || audio.Header().Get("Cache-Control") != "private, no-store" {
+		t.Fatalf("invalid preview response: %q %+v", audio.Body.String(), audio.Header())
+	}
+	action := `{"action":"approve","candidate_id":1,"revision":"` + revision + `"}`
+	check(call(http.MethodPost, replacementsPath+"/11", action, "", "", phone.Token), http.StatusOK)
+	check(call(http.MethodPost, replacementsPath+"/11", action, "", "", phone.Token), http.StatusOK)
+	check(call(http.MethodGet, preview.URL.Path, "", "", "", phone.Token), http.StatusNotFound)
+	check(call(http.MethodDelete, censoredPath, censoredTrack, cookieB, csrfB, ""), http.StatusOK)
+
 	listed := call(http.MethodGet, "/api/account/device-tokens", "", cookieA, "", "")
 	check(listed, http.StatusOK)
 	if strings.Contains(listed.Body.String(), phone.Token) || strings.Contains(listed.Body.String(), tablet.Token) || strings.Contains(listed.Body.String(), "secret_hash") {

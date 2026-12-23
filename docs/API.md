@@ -180,6 +180,17 @@ JSON, кроме стрима, обложек, фото и `POST /api/library/up
 | GET | `/api/censored-tracks` | Общий список для всех авторизованных пользователей, новые отметки первыми. Ответ `{tracks: [{track_id, artist, title}]}` |
 | POST | `/api/censored-tracks` | `{track_id}` добавляет отметку без дублей. Ответ `{ok: true}`, для отсутствующего в каталоге трека — 404 |
 | DELETE | `/api/censored-tracks` | `{track_id}` удаляет отметку. Ответ `{ok: true, removed}`, где `removed` показывает, была ли отметка |
+
+Worker подбирает до трёх версий для помеченного трека. Прослушивание кандидатов и управление заменами доступны администратору общей библиотеки, в том числе с токеном устройства, принадлежащим администратору. В режиме общего пароля действует существующая авторизация.
+
+| Метод | Путь | Результат |
+|---|---|---|
+| GET | `/api/track-replacements` | `{tracks: [...]}`, сначала версии на проверке |
+| GET | `/api/track-replacements/{id}` | Запись с полями `track_id`, `artist`, `title`, `duration`, `status`, `revision`, `candidates` и необязательным `selected` |
+| POST | `/api/track-replacements/{id}` | `{action, revision, candidate_id?}`. Действия `approve`, `reject`, `retry_search`, `retry_apply`. Идентификатор кандидата требуется для `approve` и `retry_apply`. Ответ `{ok: true}`, устаревшая ревизия или состояние дают 409 |
+| GET | `/api/track-replacements/{id}/preview/{revision}/{candidate}` | AAC в MP4 с поддержкой Range для кандидата на проверке. Ответ не кешируется |
+
+Состояния очереди `queued`, `searching`, `review`, `not_found`, `search_failed`, `rejected`, `applying`, `apply_failed` и `replaced`. Кандидат содержит `id`, `title`, `source`, `format` и `duration` в секундах. Состояние `applying` означает, что подтверждение принято и worker выполняет замену. При успехе сохраняются путь и идентификатор трека, а старая версия хранится в каталоге данных worker.
 | GET | `/api/favorites` | треки, артисты, альбомы |
 | POST | `/api/favorites` | добавить. `{type: track\|artist\|album, track_id?, artist?, album?}` |
 | DELETE | `/api/favorites` | убрать, то же тело |

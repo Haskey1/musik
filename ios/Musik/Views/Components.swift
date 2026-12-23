@@ -9,6 +9,7 @@ enum Route: Hashable {
     case search
     case savedSearch
     case profile(ProfileSection)
+    case replacement(Int)
 }
 
 extension View {
@@ -20,6 +21,7 @@ extension View {
             case .search: SearchView().miniPlayerSpace()
             case .savedSearch: SearchView(savedOnly: true).miniPlayerSpace()
             case .profile(let section): ProfileSectionView(section: section).miniPlayerSpace()
+            case .replacement(let id): TrackReplacementReview(trackID: id).miniPlayerSpace()
             }
         }
     }

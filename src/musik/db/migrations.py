@@ -764,6 +764,24 @@ def _censored_tracks(conn: sqlite3.Connection) -> None:
     conn.execute(CENSORED_TRACKS_DDL)
 
 
+TRACK_REPLACEMENTS_DDL = """
+CREATE TABLE IF NOT EXISTS track_replacements (
+    track_id BIGINT NOT NULL PRIMARY KEY REFERENCES tracks(id) ON DELETE CASCADE,
+    mark TEXT NOT NULL,
+    status TEXT NOT NULL,
+    candidates TEXT NOT NULL DEFAULT '[]',
+    selected INTEGER,
+    revision TEXT NOT NULL DEFAULT '',
+    lease_until BIGINT NOT NULL DEFAULT 0,
+    updated_at TEXT NOT NULL
+)
+"""
+
+
+def _track_replacements(conn: sqlite3.Connection) -> None:
+    conn.execute(TRACK_REPLACEMENTS_DDL)
+
+
 MIGRATIONS = (
     Migration(1, "baseline", _baseline),
     Migration(2, "future_data_foundation", _future_data_foundation),
@@ -780,6 +798,7 @@ MIGRATIONS = (
     Migration(13, "device_tokens_and_admin_guard", _device_tokens),
     Migration(14, "local_passwords", _local_passwords),
     Migration(15, "censored_tracks", _censored_tracks),
+    Migration(16, "track_replacements", _track_replacements),
 )
 LATEST_SCHEMA_VERSION = MIGRATIONS[-1].version
 
