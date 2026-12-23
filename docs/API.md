@@ -188,9 +188,11 @@ Worker подбирает до трёх версий для помеченног
 | GET | `/api/track-replacements` | `{tracks: [...]}`, сначала версии на проверке |
 | GET | `/api/track-replacements/{id}` | Запись с полями `track_id`, `artist`, `title`, `duration`, `status`, `revision`, `candidates` и необязательным `selected` |
 | POST | `/api/track-replacements/{id}` | `{action, revision, candidate_id?}`. Действия `approve`, `reject`, `retry_search`, `retry_apply`. Идентификатор кандидата требуется для `approve` и `retry_apply`. Ответ `{ok: true}`, устаревшая ревизия или состояние дают 409 |
+| POST | `/api/track-replacements/{id}` | `{action:"search", revision, query}` возвращает `{results:[{video_id,title,channel,duration}]}`. Ручной поиск YouTube рассматривает первые 30 результатов в пределах ±30 секунд от трека |
+| POST | `/api/track-replacements/{id}` | `{action:"add_candidate", revision, video_id}` загружает запись для сравнения и возвращает `{ok:true}`. При успехе перечитайте запись с новой ревизией. Первый кандидат выбран вручную, сохраняются до двух прежних вариантов на проверке. Дубликат или неподходящая длительность дают 422. Для замены по-прежнему требуется `approve` |
 | GET | `/api/track-replacements/{id}/preview/{revision}/{candidate}` | AAC в MP4 с поддержкой Range для кандидата на проверке. Ответ не кешируется |
 
-Состояния очереди `queued`, `searching`, `review`, `not_found`, `search_failed`, `rejected`, `applying`, `apply_failed` и `replaced`. Кандидат содержит `id`, `title`, `source`, `format` и `duration` в секундах. Состояние `applying` означает, что подтверждение принято и worker выполняет замену. При успехе сохраняются путь и идентификатор трека, а старая версия хранится в каталоге данных worker.
+Состояния очереди `queued`, `searching`, `review`, `not_found`, `search_failed`, `rejected`, `applying`, `apply_failed` и `replaced`. Кандидат содержит `id`, `title`, `source`, `format` и `duration` в секундах, опционально `channel` и `video_id`. Состояние `applying` означает, что подтверждение принято и worker выполняет замену. При успехе сохраняются путь и идентификатор трека, а старая версия хранится в каталоге данных worker.
 | GET | `/api/favorites` | треки, артисты, альбомы |
 | POST | `/api/favorites` | добавить. `{type: track\|artist\|album, track_id?, artist?, album?}` |
 | DELETE | `/api/favorites` | убрать, то же тело |

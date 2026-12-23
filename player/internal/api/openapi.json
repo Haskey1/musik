@@ -96,6 +96,12 @@
                 "source": {
                   "type": "string"
                 },
+                "channel": {
+                  "type": "string"
+                },
+                "video_id": {
+                  "type": "string"
+                },
                 "format": {
                   "type": "string"
                 },
@@ -1885,8 +1891,8 @@
           "required": true,
           "schema": {
             "type": "integer",
-            "minimum": 1,
-            "format": "int64"
+            "format": "int64",
+            "minimum": 1
           }
         }
       ],
@@ -1912,7 +1918,7 @@
         }
       },
       "post": {
-        "summary": "Approve, reject or retry a track replacement",
+        "summary": "Search, add a candidate, approve, reject or retry a track replacement",
         "requestBody": {
           "required": true,
           "content": {
@@ -1930,8 +1936,21 @@
                       "approve",
                       "reject",
                       "retry_search",
-                      "retry_apply"
+                      "retry_apply",
+                      "search",
+                      "add_candidate"
                     ]
+                  },
+                  "query": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 180,
+                    "description": "Required for search"
+                  },
+                  "video_id": {
+                    "type": "string",
+                    "pattern": "^[a-zA-Z0-9_-]{11}$",
+                    "description": "Required for add_candidate"
                   },
                   "revision": {
                     "type": "string"
@@ -1947,7 +1966,45 @@
         },
         "responses": {
           "200": {
-            "description": "Action accepted"
+            "description": "Search results or accepted action",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "ok": {
+                      "type": "boolean"
+                    },
+                    "results": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "required": [
+                          "video_id",
+                          "title",
+                          "channel",
+                          "duration"
+                        ],
+                        "properties": {
+                          "video_id": {
+                            "type": "string"
+                          },
+                          "title": {
+                            "type": "string"
+                          },
+                          "channel": {
+                            "type": "string"
+                          },
+                          "duration": {
+                            "type": "number"
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
           },
           "400": {
             "description": "Invalid action or candidate"
@@ -1957,6 +2014,15 @@
           },
           "409": {
             "description": "Replacement revision or status changed"
+          },
+          "422": {
+            "description": "Duplicate or unsuitable recording"
+          },
+          "429": {
+            "description": "Worker busy"
+          },
+          "502": {
+            "description": "Provider unavailable"
           }
         }
       }

@@ -8,6 +8,8 @@ import (
 )
 
 type TrackReplacementCandidate struct {
+	Channel  string  `json:"channel,omitempty"`
+	VideoID  string  `json:"video_id,omitempty"`
 	ID       int     `json:"id"`
 	Title    string  `json:"title"`
 	Source   string  `json:"source"`

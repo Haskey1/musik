@@ -6,7 +6,11 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
+	"strings"
+	"time"
+	"unicode/utf8"
 
 	"github.com/torwin-job/musik/player/internal/db"
 )
@@ -66,12 +70,16 @@ func (s *Server) handleTrackReplacement(w http.ResponseWriter, r *http.Request) 
 	}
 }
 
+var replacementVideoID = regexp.MustCompile("^[a-zA-Z0-9_-]{11}$")
+
 func (s *Server) handleTrackReplacementAction(w http.ResponseWriter, r *http.Request) {
 	track := s.replacementTrack(w, r)
 	if track == nil {
 		return
 	}
 	var req struct {
+		Query     string `json:"query"`
+		VideoID   string `json:"video_id"`
 		Action    string `json:"action"`
 		Revision  string `json:"revision"`
 		Candidate int    `json:"candidate_id"`
@@ -85,6 +93,40 @@ func (s *Server) handleTrackReplacementAction(w http.ResponseWriter, r *http.Req
 		return
 	}
 	switch req.Action {
+	case "search", "add_candidate":
+		switch track.Status {
+		case "review", "not_found", "search_failed", "rejected", "apply_failed":
+		default:
+			writeErr(w, 409, "stale_replacement", "Статус изменился. Обнови список.")
+			return
+		}
+		req.Query = strings.TrimSpace(req.Query)
+		if (req.Action == "search" && (req.Query == "" || utf8.RuneCountInString(req.Query) > 180)) ||
+			(req.Action == "add_candidate" && !replacementVideoID.MatchString(req.VideoID)) {
+			writeErr(w, 400, "bad_request", "Проверь запрос или выбранную версию")
+			return
+		}
+		client := *s.HTTP
+		if req.Action == "add_candidate" {
+			client.Timeout = 3 * time.Minute
+		}
+		result, code, err := proxyWorkerWith(&client, s.Cfg.WorkerURL, "POST", "/track-replacements", map[string]any{
+			"track_id": track.TrackID, "revision": track.Revision, "action": req.Action,
+			"query": req.Query, "video_id": req.VideoID,
+		})
+		switch {
+		case err == nil && code == 200 && result != nil:
+			writeJSON(w, result)
+		case code == 409:
+			writeErr(w, 409, "stale_replacement", "Версии изменились. Обнови список.")
+		case code == 422:
+			writeErr(w, 422, "unsuitable", "Такая запись уже есть или не подходит по длительности. Выбери другую.")
+		case code == 429:
+			writeErr(w, 429, "busy", "Поиск занят. Попробуй чуть позже.")
+		default:
+			writeErr(w, 502, "provider_error", "Не удалось получить версию с YouTube. Попробуй ещё раз.")
+		}
+		return
 	case "approve", "retry_apply":
 		if !hasReplacementCandidate(track, req.Candidate) {
 			writeErr(w, http.StatusBadRequest, "bad_candidate", "Версия не найдена")

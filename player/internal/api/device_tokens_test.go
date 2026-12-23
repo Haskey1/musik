@@ -191,6 +191,7 @@ func TestMultiUserDeviceTokensPreserveLegacyBearerContractAndScope(t *testing.T)
 		t.Fatal(err)
 	}
 	check(call(http.MethodGet, replacementsPath, "", "", "", phone.Token), http.StatusForbidden)
+	check(call(http.MethodPost, replacementsPath+"/11", "{}", "", "", phone.Token), http.StatusForbidden)
 	if _, err := store.DB.Exec(`INSERT INTO user_roles(user_id,role) VALUES (?,'admin')`, userA); err != nil {
 		t.Fatal(err)
 	}
@@ -202,6 +203,29 @@ func TestMultiUserDeviceTokensPreserveLegacyBearerContractAndScope(t *testing.T)
 		FROM censored_tracks WHERE track_id = 11`, revision); err != nil {
 		t.Fatal(err)
 	}
+	worker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		if r.URL.Path != "/track-replacements" || json.NewDecoder(r.Body).Decode(&body) != nil ||
+			body["track_id"] != float64(11) || body["revision"] != revision {
+			t.Error("bad worker request")
+		}
+		if body["action"] == "search" {
+			writeJSON(w, map[string]any{"results": []any{}})
+		} else {
+			w.WriteHeader(422)
+		}
+	}))
+	defer worker.Close()
+	server.Cfg.WorkerURL = worker.URL
+	manual := func(action, fields string, code int) {
+		body := `{"action":"` + action + `","revision":"` + revision + `",` + fields + `}`
+		check(call(http.MethodPost, replacementsPath+"/11", body, "", "", phone.Token), code)
+	}
+	manual("search", `"query":"Song"`, 200)
+	manual("search", `"query":" "`, 400)
+	manual("add_candidate", `"video_id":"../bad"`, 400)
+	manual("add_candidate", `"video_id":"abcdefghijk"`, 422)
+	server.Cfg.WorkerURL = cfg.WorkerURL
 	previewDir := filepath.Join(dir, "track-replacements", "11", revision, "1")
 	if err := os.MkdirAll(previewDir, 0o700); err != nil {
 		t.Fatal(err)

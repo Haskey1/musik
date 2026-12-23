@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import shutil
 from pathlib import Path
 
 import pytest
@@ -87,3 +88,106 @@ def test_replacement_does_not_overwrite_a_file_changed_during_review(tmp_path, m
         replacements._apply({"path": str(source), "selected": 1}, folder)
 
     assert source.read_bytes() == b"edited externally"
+
+
+def test_manual_results_and_auto_matching(monkeypatch):
+    hit = {"id": "abcdefghijk", "title": "Artist — Song (без цензуры)", "channel": "Label", "duration": 122}
+    entries = [hit, hit, dict(hit, id="../bad"), dict(hit, id="12345678901", duration=160),
+               dict(hit, id="12345678902", is_live=True), dict(hit, id="12345678903", duration=137)]
+    monkeypatch.setattr(replacements, "_youtube", lambda *a, **kw: json.dumps({"entries": entries}))
+    assert [r["video_id"] for r in replacements._results("Song", 120, 30, 30)] == ["abcdefghijk", "12345678903"]
+    assert replacements._matching_upload(hit, "Artist", "Song", 120)
+    assert not replacements._matching_upload(hit, "Other", "Song", 120)
+    assert not replacements._matching_upload(entries[-1], "Artist", "Song", 120)
+
+
+def test_audio_dedup_keeps_short_lyric_change():
+    import numpy as np
+
+    original = np.full(80000, 3000, dtype=np.int16)
+    assert replacements._same_audio(original, original + 1)
+    changed = original.copy()
+    changed[6000:6400] = 0
+    assert not replacements._same_audio(original, changed)
+
+
+def test_manual_review_preserves_library_and_rejects_stale_requests(tmp_path, monkeypatch, test_database):
+    test_database(tmp_path / "test.sqlite")
+    path = (tmp_path / "track.flac").resolve()
+    path.write_bytes(b"old")
+    monkeypatch.setenv("MUSIK_LIBRARY", str(tmp_path))
+    monkeypatch.setenv("MUSIK_DATA_DIR", str(tmp_path / "data"))
+    init_db()
+    with connect() as db:
+        params = {"path": str(path), "stamp": utcnow()}
+        track_id = db.execute("""
+            INSERT INTO tracks(path, artist, title, duration, created_at, updated_at)
+            VALUES (:path, 'Artist', 'Title', 120, :stamp, :stamp) RETURNING id
+        """, params).scalar_one()
+        db.execute("INSERT INTO censored_tracks(track_id, added_at) VALUES (:id, :stamp)", {**params, "id": track_id})
+    monkeypatch.setattr(replacements, "_find_versions", lambda row, folder: [])
+    replacements.run_next()
+
+    def state():
+        with connect() as db:
+            return dict(db.execute("SELECT status, revision, candidates FROM track_replacements").fetchone())
+
+    def download(row, directory, video, used, *, manual):
+        assert manual
+        directory.mkdir()
+        (directory / "source.webm").write_bytes(video.encode())
+        if video == "xxxxxxxxxxx":
+            return None
+        return {"id": 1, "video_id": video, "duration": 120, "title": "Song", "format": "WEBM", "source": "YouTube"}
+
+    monkeypatch.setattr(replacements, "_pcm", lambda file: file.read_bytes())
+    monkeypatch.setattr(replacements, "_download", download)
+    assert state()["status"] == "not_found"
+    request = {"track_id": track_id, "revision": state()["revision"], "action": "add_candidate", "video_id": "abcdefghijk"}
+    assert replacements.manual_request(request)[0] == 200
+    assert replacements.manual_request(request)[0] == 409
+    before = state()
+    assert before["status"] == "review"
+    request["revision"] = before["revision"]
+    assert replacements.manual_request(request)[0] == 422
+    request["video_id"] = "xxxxxxxxxxx"
+    assert replacements.manual_request(request)[0] == 422
+    assert state() == before
+    request["video_id"] = "12345678901"
+    assert replacements.manual_request(request)[0] == 200
+    assert [item["video_id"] for item in json.loads(state()["candidates"])] == ["12345678901", "abcdefghijk"]
+    assert path.read_bytes() == b"old"
+
+
+@pytest.mark.skipif(not shutil.which("ffmpeg") or not shutil.which("ffprobe"), reason="requires FFmpeg")
+def test_download_skips_remux_and_builds_manual_preview(tmp_path, monkeypatch):
+    def tone(name, frequency):
+        path = tmp_path / name
+        replacements._run("ffmpeg", "-v", "error", "-f", "lavfi", "-i",
+                          f"sine=frequency={frequency}:duration=5", "-c:a", "libopus", str(path))
+        return path
+
+    old = tone("old.webm", 600)
+    new = tone("new.webm", 900)
+    library = tmp_path / "old.opus"
+    replacements._run("ffmpeg", "-v", "error", "-i", str(old), "-c:a", "copy", str(library))
+    monkeypatch.setattr(replacements, "_catalog_path", lambda path: library)
+    videos = ["abcdefghijk", "12345678901"]
+
+    def youtube(*args, **kwargs):
+        if "--flat-playlist" in args:
+            return json.dumps({"entries": [{"id": video, "duration": 5} for video in videos]})
+        if "--skip-download" in args:
+            return json.dumps({"title": "Artist - Song", "channel": "Label", "duration": 5})
+        target = args[args.index("--output") + 1].replace("%(ext)s", "webm")
+        shutil.copyfile(old if args[-1].endswith(videos[0]) else new, target)
+        return ""
+
+    monkeypatch.setattr(replacements, "_youtube", youtube)
+    row = {"path": str(library), "duration": 5, "title": "Song", "artist": "Artist"}
+    folder = tmp_path / "auto"
+    candidates = replacements._find_versions(row, folder)
+    assert [item["video_id"] for item in candidates] == [videos[1]]
+    manual = replacements._download(row, tmp_path / "2", videos[1], [replacements._pcm(library)], manual=True)
+    assert manual["channel"] == "Label"
+    assert replacements._probe(tmp_path / "2" / "preview.m4a")["duration"] == pytest.approx(5, abs=0.1)

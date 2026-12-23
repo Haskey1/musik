@@ -140,6 +140,10 @@ class WorkerHandler(BaseHTTPRequestHandler):
                 assert pub is not None
                 _json_response(self, 201, {"id": pub["id"], "status": pub["status"]})
                 return
+            if path == "/track-replacements":
+                status, result = track_replacements.manual_request(_read_json(self))
+                _json_response(self, status, result)
+                return
             if path == "/run":
                 body = _read_json(self)
                 max_jobs = body.get("max_jobs")

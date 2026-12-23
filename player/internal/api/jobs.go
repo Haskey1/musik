@@ -165,6 +165,10 @@ func jobPublic(j db.Job) map[string]any {
 }
 
 func (s *Server) proxyWorker(method, path string, body any) (map[string]any, int, error) {
+	return proxyWorkerWith(s.HTTP, s.Cfg.WorkerURL, method, path, body)
+}
+
+func proxyWorkerWith(client *http.Client, workerURL, method, path string, body any) (map[string]any, int, error) {
 	var rdr io.Reader
 	if body != nil {
 		b, err := json.Marshal(body)
@@ -173,14 +177,14 @@ func (s *Server) proxyWorker(method, path string, body any) (map[string]any, int
 		}
 		rdr = bytes.NewReader(b)
 	}
-	req, err := http.NewRequest(method, s.Cfg.WorkerURL+path, rdr)
+	req, err := http.NewRequest(method, workerURL+path, rdr)
 	if err != nil {
 		return nil, 0, err
 	}
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	res, err := s.HTTP.Do(req)
+	res, err := client.Do(req)
 	if err != nil {
 		return nil, 0, err
 	}
