@@ -1,5 +1,7 @@
 # musik для iOS (SwiftUI)
 
+Минимальная версия системы — iOS 17.0.
+
 Нативный клиент Go player (`:8787`) для iPhone/iPad. Тот же API и тот же
 playback-протокол, что у веба и Flutter-клиента: `radio/start` | `play` |
 `mixes/{kind}/play` → stream → `track_start` → `progress` (~4 с) →

@@ -168,6 +168,10 @@
           "source": {
             "type": "string"
           },
+          "playback_v2": {
+            "type": "boolean",
+            "description": "Supports track_end with reason repeat and playback_error on current and next."
+          },
           "passport": {
             "$ref": "#/components/schemas/TrackPassport"
           }
@@ -209,6 +213,7 @@
               "track_start",
               "progress",
               "track_end",
+              "playback_error",
               "skip",
               "like",
               "dislike"
@@ -252,6 +257,7 @@
             "type": "string",
             "enum": [
               "completed",
+              "repeat",
               "skipped",
               "next",
               ""
@@ -1044,7 +1050,7 @@
         },
         "responses": {
           "200": {
-            "description": "Event result, with next, queue and boolean personal_radio on radio track closure",
+            "description": "Event result, with next, queue and boolean personal_radio on radio track closure. Stale playback events can return ignored true and reason stale_playback.",
             "content": {
               "application/json": {
                 "schema": {

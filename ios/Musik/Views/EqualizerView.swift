@@ -12,7 +12,7 @@ struct EqualizerView: View {
                     Text("Эквалайзер").font(.largeTitle.weight(.bold))
                     Spacer()
                     Button { dismiss() } label: {
-                        Image(systemName: "xmark").font(.title3.weight(.semibold))
+                        Image(systemName: "xmark").font(.title3.weight(.semibold)).tapTarget()
                     }
                     .tint(.primary)
                 }
@@ -20,7 +20,7 @@ struct EqualizerView: View {
                 .padding(.top, 20)
 
                 EQCurve(eq: eq)
-                    .opacity(eq.enabled ? 1 : 0.45)
+                    .saturation(eq.enabled ? 1 : 0.65)
 
                 VStack(spacing: 0) {
                     Toggle("Эквалайзер", isOn: $eq.enabled)
@@ -61,9 +61,21 @@ private struct EQCurve: View {
     @ObservedObject var eq: Equalizer
     @State private var dragging: Int?
 
+    @ScaledMetric(relativeTo: .caption) private var bandWidth: CGFloat = 47
+    @Environment(\.dynamicTypeSize) private var typeSize
     private let height: CGFloat = 220
 
     var body: some View {
+        if typeSize.isAccessibilitySize {
+            ScrollView(.horizontal) {
+                curve.frame(minWidth: 6 * bandWidth + 24)
+            }
+        } else {
+            curve
+        }
+    }
+
+    private var curve: some View {
         VStack(spacing: 10) {
             HStack(spacing: 0) {
                 ForEach(Equalizer.bands.indices, id: \.self) { i in

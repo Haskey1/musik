@@ -89,6 +89,9 @@ components:
           pattern: ^[0-9a-f]{32}$
         source:
           type: string
+        playback_v2:
+          type: boolean
+          description: Supports track_end with reason repeat and playback_error on current and next.
         passport:
           $ref: '#/components/schemas/TrackPassport'
     TrackPassport:
@@ -149,6 +152,7 @@ components:
           - track_start
           - progress
           - track_end
+          - playback_error
           - skip
           - like
           - dislike
@@ -182,6 +186,7 @@ components:
           type: string
           enum:
           - completed
+          - repeat
           - skipped
           - next
           - ''
@@ -568,7 +573,7 @@ paths:
               $ref: '#/components/schemas/PlaybackEvent'
       responses:
         '200':
-          description: Event result, with next, queue and boolean personal_radio on radio track closure
+          description: Event result, with next, queue and boolean personal_radio on radio track closure. Stale playback events can return ignored true and reason stale_playback.
           content:
             application/json:
               schema:

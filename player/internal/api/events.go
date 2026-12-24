@@ -79,7 +79,11 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-	writeJSON(w, map[string]any{
+	out := map[string]any{
 		"ok": true, "session_id": sess.ID, "current": sess.Current, "queue": sess.Queue, "maturity": s.Play.Maturity(),
-	})
+	}
+	if res.IgnoreReason == "stale_playback" {
+		out["ignored"], out["reason"] = true, res.IgnoreReason
+	}
+	writeJSON(w, out)
 }

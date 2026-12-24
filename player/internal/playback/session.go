@@ -164,53 +164,34 @@ func (e *Engine) persistLocked(sess *Session) {
 	if sess == nil || sess.ephemeral {
 		return
 	}
-	id := sess.ID
-	mode := sess.Mode
-	current := sess.Current
-	dailyPos := sess.DailyPos
-	playlistName := sess.PlaylistName
-	playlistKind := sess.PlaylistKind
-	queueItems := append([]queue.Item(nil), sess.Queue...)
-	currentItem := sess.CurrentItem
-	tasteState := sess.TasteState
+	row := playSessionRow(sess, sess.CurrentItem)
+	e.enqueue(func() { _ = e.Store.UpsertPlaySession(row) })
+}
+
+func playSessionRow(sess *Session, currentItem queue.Item) db.PlaySessionRow {
 	exclude := make([]int64, 0, len(sess.Exclude))
 	for id := range sess.Exclude {
 		exclude = append(exclude, id)
 	}
-	rated := make(map[int64]string, len(sess.Rated))
-	for trackID, rating := range sess.Rated {
-		rated[trackID] = rating
-	}
-	dailyIDs := append([]int64(nil), sess.DailyIDs...)
-	contextIDs := append([]string(nil), sess.ActiveContextIDs...)
-	profile := sess.TransitionProfile
-	anchor := sess.Anchor
-	chapter := sess.Chapter
-	moodPreset := sess.MoodPreset
-	personal := sess.Personal
-	otherRadioStation := sess.OtherRadioStation
-	updatedAt := time.Now().UTC().Format(time.RFC3339Nano)
-	e.enqueue(func() {
-		qj, _ := json.Marshal(queueItems)
-		cij, _ := json.Marshal(currentItem)
-		tsj, _ := json.Marshal(persistedSessionTaste{
-			SessionState: tasteState, Anchor: anchor, Chapter: chapter, MoodPreset: moodPreset,
-			Personal: personal, OtherRadioStation: otherRadioStation,
-		})
-		ej, _ := json.Marshal(exclude)
-		rj, _ := json.Marshal(rated)
-		dj, _ := json.Marshal(dailyIDs)
-		cj, _ := json.Marshal(contextIDs)
-		_ = e.Store.UpsertPlaySession(db.PlaySessionRow{
-			ID: id, Mode: mode, CurrentID: current,
-			QueueJSON: string(qj), ExcludeJSON: string(ej), RatedJSON: string(rj),
-			DailyIDsJSON: string(dj), DailyPos: dailyPos,
-			PlaylistName: playlistName, PlaylistKind: playlistKind,
-			CurrentItemJSON: string(cij), TasteStateJSON: string(tsj),
-			ActiveContextsJSON: string(cj), TransitionProfile: profile,
-			UpdatedAt: updatedAt,
-		})
+	qj, _ := json.Marshal(append([]queue.Item(nil), sess.Queue...))
+	cij, _ := json.Marshal(currentItem)
+	tsj, _ := json.Marshal(persistedSessionTaste{
+		SessionState: sess.TasteState, Anchor: sess.Anchor, Chapter: sess.Chapter, MoodPreset: sess.MoodPreset,
+		Personal: sess.Personal, OtherRadioStation: sess.OtherRadioStation,
 	})
+	ej, _ := json.Marshal(exclude)
+	rj, _ := json.Marshal(sess.Rated)
+	dj, _ := json.Marshal(append([]int64(nil), sess.DailyIDs...))
+	cj, _ := json.Marshal(append([]string(nil), sess.ActiveContextIDs...))
+	return db.PlaySessionRow{
+		ID: sess.ID, Mode: sess.Mode, CurrentID: sess.Current,
+		QueueJSON: string(qj), ExcludeJSON: string(ej), RatedJSON: string(rj),
+		DailyIDsJSON: string(dj), DailyPos: sess.DailyPos,
+		PlaylistName: sess.PlaylistName, PlaylistKind: sess.PlaylistKind,
+		CurrentItemJSON: string(cij), TasteStateJSON: string(tsj),
+		ActiveContextsJSON: string(cj), TransitionProfile: sess.TransitionProfile,
+		UpdatedAt: time.Now().UTC().Format(time.RFC3339Nano),
+	}
 }
 
 func (e *Engine) gcLocked() {

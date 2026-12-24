@@ -9,6 +9,7 @@ struct ArtistDetailView: View {
     @State private var tracks: [Track] = []
     @State private var similar: [ArtistItem] = []
     @State private var loaded = false
+    @State private var loadIssue: LoadIssue?
     @State private var tint = Theme.surfaceHigh
     @State private var collapsed = false
 
@@ -17,11 +18,14 @@ struct ArtistDetailView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 22) {
+                if let loadIssue {
+                    Button(loadIssue.message + " · Повторить") { Task { await load() } }.padding(.horizontal, 16)
+                }
                 if let photo {
                     ArtistHero(
                         artist: artist,
                         photo: photo,
-                        subtitle: "\(tracks.count) треков",
+                        subtitle: "\(tracks.count) \(tracksWord(tracks.count))",
                         isFavorite: app.favoriteArtists.contains(artist),
                         onPlay: { player.playCatalog(artist: artist, tracks: tracks) },
                         onRadio: radioAction,
@@ -34,7 +38,7 @@ struct ArtistDetailView: View {
                         coverTrackId: tracks.first?.id,
                         artist: artist,
                         title: artist,
-                        subtitle: "\(tracks.count) треков",
+                        subtitle: "\(tracks.count) \(tracksWord(tracks.count))",
                         round: true,
                         isFavorite: app.favoriteArtists.contains(artist),
                         onPlay: { player.playCatalog(artist: artist, tracks: tracks) },
@@ -54,7 +58,7 @@ struct ArtistDetailView: View {
                     }
                 }
 
-                TrackList(tracks: tracks, loaded: loaded) { t in
+                TrackList(tracks: tracks, loaded: loaded, showEmpty: loadIssue == nil) { t in
                     player.playCatalog(artist: artist, tracks: tracks, startTrackId: t.id)
                 }
 
@@ -89,20 +93,25 @@ struct ArtistDetailView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(photo == nil ? .automatic : (collapsed ? .visible : .hidden), for: .navigationBar)
         .animation(.easeInOut(duration: 0.2), value: collapsed)
-        .task {
-            guard !loaded else { return }
-            let api = app.api
-            async let t = try? api.library(artist: artist)
-            async let s = try? api.similarArtists(artist)
-            tracks = await t ?? []
-            similar = await s ?? []
-            loaded = true
-        }
+        .task { if !loaded { await load() } }
+        .refreshable { await load() }
+    }
+
+    private func load() async {
+        let api = app.api
+        async let t = loadResult { try await api.library(artist: artist) }
+        async let s = loadResult { try await api.similarArtists(artist) }
+        let (catalog, related) = await (t, s)
+        guard !Task.isCancelled else { return }
+        if let value = try? catalog.get() { tracks = value }
+        if let value = try? related.get() { similar = value }
+        loadIssue = catalog.loadIssue ?? related.loadIssue
+        loaded = true
     }
 
     private var radioAction: (() -> Void)? {
-        guard let first = tracks.first else { return nil }
-        return { player.startRadio(seed: first.id) }
+        guard !tracks.isEmpty else { return nil }
+        return { player.startRadio(anchor: .artist(artist)) }
     }
 
     private var albumsOfArtist: [String] {
@@ -120,14 +129,18 @@ struct AlbumDetailView: View {
     @State private var tracks: [Track] = []
     @State private var similar: [AlbumItem] = []
     @State private var loaded = false
+    @State private var loadIssue: LoadIssue?
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 22) {
+                if let loadIssue {
+                    Button(loadIssue.message + " · Повторить") { Task { await load() } }.padding(.horizontal, 16)
+                }
                 DetailHeader(
                     coverTrackId: tracks.first?.id,
                     title: album,
-                    subtitle: [artist ?? tracks.first?.artist ?? "", "\(tracks.count) треков"]
+                    subtitle: [artist ?? tracks.first?.artist ?? "", "\(tracks.count) \(tracksWord(tracks.count))"]
                         .filter { !$0.isEmpty }.joined(separator: " · "),
                     round: false,
                     isFavorite: app.favoriteAlbums.contains(albumKey(artist, album)),
@@ -144,7 +157,7 @@ struct AlbumDetailView: View {
                     .padding(.horizontal, 16)
                 }
 
-                TrackList(tracks: tracks, loaded: loaded) { t in
+                TrackList(tracks: tracks, loaded: loaded, showEmpty: loadIssue == nil) { t in
                     player.playCatalog(artist: artist, album: album, tracks: tracks, startTrackId: t.id)
                 }
 
@@ -164,20 +177,25 @@ struct AlbumDetailView: View {
         }
         .navigationTitle(album)
         .navigationBarTitleDisplayMode(.inline)
-        .task {
-            guard !loaded else { return }
-            let api = app.api
-            async let t = try? api.library(artist: artist, album: album)
-            async let s = try? api.similarAlbums(artist: artist, album: album)
-            tracks = await t ?? []
-            similar = await s ?? []
-            loaded = true
-        }
+        .task { if !loaded { await load() } }
+        .refreshable { await load() }
+    }
+
+    private func load() async {
+        let api = app.api
+        async let t = loadResult { try await api.library(artist: artist, album: album) }
+        async let s = loadResult { try await api.similarAlbums(artist: artist, album: album) }
+        let (catalog, related) = await (t, s)
+        guard !Task.isCancelled else { return }
+        if let value = try? catalog.get() { tracks = value }
+        if let value = try? related.get() { similar = value }
+        loadIssue = catalog.loadIssue ?? related.loadIssue
+        loaded = true
     }
 
     private var radioAction: (() -> Void)? {
         guard let first = tracks.first else { return nil }
-        return { player.startRadio(seed: first.id) }
+        return { player.startRadio(anchor: .album(album, artist: artist.nonEmpty ?? first.artist.nonEmpty)) }
     }
 }
 
@@ -193,9 +211,12 @@ private struct DetailHeader: View {
     let onRadio: (() -> Void)?
     let onFavorite: () -> Void
 
+    @Environment(\.dynamicTypeSize) private var typeSize
+
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
-            HStack(alignment: .bottom, spacing: 18) {
+            let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 12)) : AnyLayout(HStackLayout(alignment: .bottom, spacing: 18))
+            layout {
                 Group {
                     if let artist {
                         ArtistAvatar(artist: artist, coverTrackId: coverTrackId, size: 640, cornerRadius: 38)
@@ -208,11 +229,11 @@ private struct DetailHeader: View {
                 VStack(alignment: .leading, spacing: 6) {
                     Text(round ? "АРТИСТ" : "АЛЬБОМ")
                         .font(.caption2.bold()).tracking(2).foregroundStyle(Theme.accentBright)
-                    Text(title).font(.title2.weight(.bold)).lineLimit(3)
+                    Text(title).font(.title2.weight(.bold)).fixedSize(horizontal: false, vertical: true)
                     Text(subtitle).font(.subheadline).foregroundStyle(Theme.muted)
                 }
             }
-            HStack(spacing: 10) {
+            MoodLayout(spacing: 10) {
                 Button(action: onPlay) { Label("Играть", systemImage: "play.fill") }
                     .buttonStyle(PrimaryButtonStyle())
                 if let onRadio {
@@ -235,13 +256,14 @@ private struct DetailHeader: View {
 private struct TrackList: View {
     let tracks: [Track]
     let loaded: Bool
+    var showEmpty = true
     let onTap: (Track) -> Void
 
     var body: some View {
         LazyVStack(spacing: 14) {
             if !loaded {
                 ProgressView()
-            } else if tracks.isEmpty {
+            } else if tracks.isEmpty && showEmpty {
                 EmptyHint(text: "Треков не найдено")
             }
             ForEach(tracks) { t in

@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 
 	"github.com/torwin-job/musik/player/internal/playback"
@@ -101,7 +102,11 @@ func (s *Server) handleSessionBack(w http.ResponseWriter, r *http.Request) {
 	sess.Lock()
 	defer sess.Unlock()
 	if err := s.Play.Back(sess); err != nil {
-		writeErr(w, playHTTPStatus(err), "play", err.Error())
+		status := http.StatusInternalServerError
+		if errors.Is(err, playback.ErrNoPrevious) {
+			status = playHTTPStatus(err)
+		}
+		writeErr(w, status, "play", err.Error())
 		return
 	}
 	out := s.playResponse(sess)

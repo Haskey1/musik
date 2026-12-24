@@ -31,11 +31,10 @@ struct MorningEdition: Decodable {
     var summary: String {
         let n = tracks.count
         guard n > 0 else { return "Пока нет новых треков" }
-        let forms = ["новый трек", "новых трека", "новых треков"]
-        let form = (11...14).contains(n % 100) ? 2 : n % 10 == 1 ? 0 : (2...4).contains(n % 10) ? 1 : 2
+        let form = RussianCount.form(n, "новый трек", "новых трека", "новых треков")
         let minutes = max(1, Int((tracks.reduce(0.0) { $0 + ($1.duration ?? 0) } / 60).rounded()))
         let time = minutes < 60 ? "\(minutes) мин" : "\(minutes / 60) ч \(String(format: "%02d", minutes % 60)) мин"
-        return "\(n) \(forms[form]) · \(time)"
+        return "\(n) \(form) · \(time)"
     }
 
     @MainActor
@@ -91,7 +90,7 @@ struct MorningCard: View {
     var body: some View {
         ZStack(alignment: .leading) {
             NavigationLink {
-                MorningView(store: store).miniPlayerSpace()
+                MorningView(store: store)
             } label: {
                 Color.clear.contentShape(Rectangle())
             }
@@ -102,12 +101,12 @@ struct MorningCard: View {
                     .foregroundStyle(Theme.accentBright)
                     .allowsHitTesting(false)
                 Text("Утренний\nвыпуск")
-                    .font(.display(40)).lineLimit(2).minimumScaleFactor(0.75)
+                    .musikDisplay(40).fixedSize(horizontal: false, vertical: true)
                     .allowsHitTesting(false)
                 Text(store.today?.summary ?? (store.failed ? "Выпуск недоступен" : "Загружаем выпуск…"))
                     .font(.subheadline.weight(.medium))
                     .allowsHitTesting(false)
-                HStack(spacing: 14) {
+                MoodLayout(spacing: 14) {
                     if let edition = store.today, !edition.tracks.isEmpty {
                         Button { edition.play(player) } label: {
                             Label("Слушать", systemImage: "play.fill")
@@ -116,7 +115,7 @@ struct MorningCard: View {
                         .disabled(player.busy)
                     }
                     NavigationLink {
-                        MorningView(store: store).miniPlayerSpace()
+                        MorningView(store: store)
                     } label: {
                         Image(systemName: "list.bullet").font(.title3.bold())
                             .frame(width: 46, height: 46)
@@ -149,6 +148,7 @@ struct MorningCard: View {
 }
 
 private struct MorningView: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
     @ObservedObject var store: MorningStore
     @EnvironmentObject private var app: AppState
     @EnvironmentObject private var player: PlayerController
@@ -171,7 +171,7 @@ private struct MorningView: View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 14) {
                 HStack {
-                    Text("Утро").font(.display(38))
+                    Text("Утро").musikDisplay(38)
                     Image(systemName: "sunrise").font(.title).foregroundStyle(Theme.accentBright)
                     Spacer()
                     Button { calendarOpen = true } label: {
@@ -235,31 +235,40 @@ private struct MorningView: View {
     private var dateStrip: some View {
         let index = days.firstIndex(of: day) ?? 29
         let end = 29 - ((29 - index) / 7) * 7
-        return HStack(spacing: 3) {
-            ForEach(Array(days[max(0, end - 6)...max(6, end)]), id: \.self) { date in
-                Button { select(date) } label: {
-                    VStack(spacing: 6) {
-                        Text(MorningEdition.format(date, "EE").capitalized).font(.subheadline)
-                        Text(MorningEdition.format(date, "d")).font(.headline)
-                    }
-                    .frame(maxWidth: .infinity).padding(.vertical, 10)
-                    .background(day == date ? Theme.accent : .clear, in: Capsule())
-                    .foregroundStyle(day == date ? Color.black : Theme.cream)
-                }
-                .accessibilityAddTraits(day == date ? .isSelected : [])
+        let dates = Array(days[max(0, end - 6)...max(6, end)])
+        return ViewThatFits(in: .horizontal) {
+            if typeSize < .xLarge {
+                HStack(spacing: 3) { dateButtons(dates, fill: true) }
             }
+            MoodLayout(spacing: 3) { dateButtons(dates, fill: false) }
+        }
+    }
+
+    private func dateButtons(_ dates: [Date], fill: Bool) -> some View {
+        ForEach(dates, id: \.self) { date in
+            Button { select(date) } label: {
+                VStack(spacing: 6) {
+                    Text(MorningEdition.format(date, "EE").capitalized).font(.subheadline)
+                    Text(MorningEdition.format(date, "d")).font(.headline)
+                }
+                .frame(minWidth: 44, maxWidth: fill ? .infinity : nil)
+                .padding(.vertical, 10)
+                .background(day == date ? Theme.accent : .clear, in: Capsule())
+                .foregroundStyle(day == date ? Color.black : Theme.cream)
+                .tapTarget()
+            }
+            .accessibilityAddTraits(day == date ? .isSelected : [])
         }
     }
 
     private func controls(_ issue: MorningEdition) -> some View {
-        HStack(spacing: 10) {
+        MoodLayout(spacing: 10) {
             Button { issue.play(player) } label: {
-                Label("Слушать всё", systemImage: "play.fill").lineLimit(1).minimumScaleFactor(0.75)
+                Label("Слушать всё", systemImage: "play.fill")
             }.buttonStyle(PrimaryButtonStyle()).disabled(player.busy)
             Button { issue.play(player, shuffle: true) } label: {
                 Image(systemName: "shuffle").frame(width: 46, height: 46).background(.white.opacity(0.1), in: Circle())
             }.accessibilityLabel("Перемешать").disabled(player.busy)
-            Spacer(minLength: 0)
             Button {
                 issue.tracks.forEach { offline.save($0) }
                 AppToast.show("Выпуск добавлен в загрузки")

@@ -20,26 +20,37 @@ struct SearchView: View {
 
     private static let previewCount = 5
 
+    @State private var issue: LoadIssue?
+    @State private var revision = 0
+    @State private var results = CatalogResults()
+    @State private var applied: CatalogQuery?
+    @State private var savedSource: [Track] = []
+    @State private var savedRecords: [SavedTrack] = []
+    @State private var savedRevision = 0
+    private var request: CatalogQuery { CatalogQuery(text: query, revision: revision) }
+
     var body: some View {
-        let words = Self.words(query)
-        let foundArtists = words.isEmpty ? [] : artists.filter { Self.hit(words, [$0.artist]) }
-        let foundAlbums = words.isEmpty ? [] : albums.filter { Self.hit(words, [$0.album, $0.artist ?? ""]) }
-        let source = savedOnly ? offline.savedTracks.map(\.track) : tracks
-        let foundTracks = words.isEmpty ? [] : source.filter {
-            Self.hit(words, [$0.title ?? "", $0.artist ?? "", $0.album ?? "", ($0.artists ?? []).joined(separator: " ")])
-        }
+        let key = request
+        let words = CatalogFilter(query, mode: .words)
+        let visible = key == applied ? results : CatalogResults()
+        let foundTracks = visible.tracks
+        let foundArtists = visible.artists
+        let foundAlbums = visible.albums
 
         List {
             field
                 .listRowBackground(Color.clear)
                 .listRowSeparator(.hidden)
 
-            if !loaded && !savedOnly {
+            if let issue {
+                Button(issue.message + " · Повторить") { Task { await load() } }.listRowBackground(Color.clear)
+            }
+            if (!loaded && !savedOnly && issue == nil) || (!words.isEmpty && applied != key) {
                 ProgressView().frame(maxWidth: .infinity).listRowBackground(Color.clear)
             } else if words.isEmpty {
                 EmptyHint(text: savedOnly ? "Ищи по сохранённым трекам" : "Ищи по трекам, артистам и альбомам сразу")
                     .listRowBackground(Color.clear)
-            } else if foundArtists.isEmpty && foundAlbums.isEmpty && foundTracks.isEmpty {
+            } else if issue == nil && foundArtists.isEmpty && foundAlbums.isEmpty && foundTracks.isEmpty {
                 EmptyHint(text: "Ничего не найдено").listRowBackground(Color.clear)
             }
 
@@ -58,7 +69,8 @@ struct SearchView: View {
             if !foundTracks.isEmpty {
                 Section {
                     let shown = limited(foundTracks, "tracks")
-                    ForEach(Array(shown.enumerated()), id: \.element.id) { i, t in
+                    ForEach(shown.indices, id: \.self) { i in
+                        let t = shown[i]
                         if savedOnly {
                             TrackRow(track: t, showsFavoriteAtTrailingEdge: true) { play(foundTracks, at: i) }
                                 .collectionTrackRow()
@@ -83,11 +95,27 @@ struct SearchView: View {
         .toolbarBackground(Theme.background, for: .navigationBar)
         .toolbarBackground(.visible, for: .navigationBar)
         .navigationBarTitleDisplayMode(.inline)
-        .task { await load() }
-        .onAppear {
+        .task { if !loaded { await load() } }
+        .onReceive(offline.$saved) { saved in
+            guard savedOnly else { return }
+            savedRecords = Array(saved.values)
+            savedRevision += 1
+        }
+        .task(id: savedRevision) {
+            guard savedOnly else { return }
+            let records = savedRecords
+            let ordered = await CatalogFilter.background { records.sorted { $0.savedAt > $1.savedAt }.map(\.track) }
+            guard !Task.isCancelled else { return }
+            savedSource = ordered
+            revision += 1
+        }
+        .task(id: key) { await update(key) }
+        .task {
             guard !focusedOnce else { return }
+            do { try await Task.sleep(for: .milliseconds(450)) } catch { return }
+            guard !Task.isCancelled else { return }
             focusedOnce = true
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { focused = true }
+            focused = true
         }
         .onChange(of: query) { _ in expanded = [] }
     }
@@ -104,14 +132,14 @@ struct SearchView: View {
                 .textInputAutocapitalization(.never)
             if !query.isEmpty {
                 Button { query = "" } label: {
-                    Image(systemName: "xmark.circle.fill").foregroundStyle(Theme.muted)
+                    Image(systemName: "xmark.circle.fill").foregroundStyle(Theme.muted).tapTarget()
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Очистить")
             }
         }
         .padding(.horizontal, 12)
-        .padding(.vertical, 11)
+        .frame(minHeight: 44)
         .background(Theme.surfaceHigh, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
 
@@ -155,28 +183,39 @@ struct SearchView: View {
     }
 
     private func load() async {
-        guard !savedOnly, !loaded else { return }
+        guard !savedOnly else { return }
         let api = app.api
-        async let t = try? api.library()
-        async let al = try? api.albums()
-        tracks = await t ?? []
-        artists = LibraryView.groupArtists(tracks)
-        albums = await al ?? []
-        loaded = true
+        async let t = loadResult { try await api.library() }
+        async let al = loadResult { try await api.albums() }
+        let (catalog, albumList) = await (t, al)
+        guard !Task.isCancelled else { return }
+        if let list = try? catalog.get() {
+            let grouped = await CatalogFilter.background { LibraryView.groupArtists(list) }
+            guard !Task.isCancelled else { return }
+            tracks = list
+            artists = grouped
+            loaded = true
+        }
+        if let list = try? albumList.get() { albums = list }
+        issue = catalog.loadIssue ?? albumList.loadIssue
+        revision += 1
     }
 
-    // MARK: Matching
-
-    private static func fold(_ s: String) -> String {
-        s.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil)
-    }
-
-    private static func words(_ q: String) -> [String] {
-        fold(q).split(whereSeparator: { $0.isWhitespace }).map(String.init)
-    }
-
-    private static func hit(_ words: [String], _ fields: [String]) -> Bool {
-        let hay = fold(fields.joined(separator: " "))
-        return words.allSatisfy { hay.contains($0) }
+    private func update(_ key: CatalogQuery) async {
+        if !key.text.isEmpty {
+            do { try await Task.sleep(for: .milliseconds(150)) } catch { return }
+        }
+        let (local, saved, catalog, artistList, albumList) = (savedOnly, savedSource, tracks, artists, albums)
+        let value = await CatalogFilter.background {
+            let filter = CatalogFilter(key.text, mode: .words)
+            guard !filter.isEmpty else { return CatalogResults() }
+            let source = local ? saved : catalog
+            return CatalogResults(tracks: filter.tracks(source),
+                                  artists: filter.filter(artistList) { [$0.artist] },
+                                  albums: filter.filter(albumList) { [$0.album, $0.artist ?? ""] })
+        }
+        guard !Task.isCancelled, request.accepts(key) else { return }
+        results = value
+        applied = key
     }
 }

@@ -85,6 +85,21 @@ extension Color {
     }
 }
 
+private struct MusikDisplay: ViewModifier {
+    @ScaledMetric(relativeTo: .largeTitle) private var size: CGFloat
+
+    init(size: CGFloat) { _size = ScaledMetric(wrappedValue: size, relativeTo: .largeTitle) }
+    func body(content: Content) -> some View { content.font(.display(size)) }
+}
+
+extension View {
+    func musikDisplay(_ size: CGFloat) -> some View { modifier(MusikDisplay(size: size)) }
+
+    func tapTarget() -> some View {
+        frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+    }
+}
+
 extension Font {
     static func display(_ size: CGFloat) -> Font { .system(size: size, weight: .heavy, design: .rounded) }
 }
@@ -100,6 +115,7 @@ struct PrimaryButtonStyle: ButtonStyle {
                 in: Capsule()
             )
             .foregroundStyle(Color.black.opacity(0.88))
+            .tapTarget()
             .opacity(configuration.isPressed ? 0.8 : 1)
             .scaleEffect(configuration.isPressed ? 0.97 : 1)
     }
@@ -115,6 +131,7 @@ struct ChipButtonStyle: ButtonStyle {
             .background(active ? Theme.accent.opacity(0.22) : Theme.surfaceHigh, in: Capsule())
             .overlay(Capsule().stroke(active ? Theme.accent : Color.white.opacity(0.08)))
             .foregroundStyle(active ? Theme.accentBright : .primary)
+            .tapTarget()
             .opacity(configuration.isPressed ? 0.75 : 1)
     }
 }

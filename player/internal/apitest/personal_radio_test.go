@@ -15,6 +15,7 @@ import (
 )
 
 type radioTrack struct {
+	PlaybackV2   bool   `json:"playback_v2"`
 	ID           int64  `json:"id"`
 	ImpressionID string `json:"impression_id"`
 	Stream       string `json:"stream"`

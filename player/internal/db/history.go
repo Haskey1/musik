@@ -126,22 +126,29 @@ func (s *Store) CreateRecommendationRequest(
 	items []RecommendationImpression,
 	superseded []string,
 ) error {
-	if request.RequestID == "" {
-		return errors.New("request_id is required")
-	}
-	now := time.Now().UTC().Format(time.RFC3339Nano)
 	tx, err := s.DB.Begin()
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
+	if err := s.createRecommendationRequest(tx, request, items, superseded); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func (s *Store) createRecommendationRequest(tx *Tx, request RecommendationRequest, items []RecommendationImpression, superseded []string) error {
+	if request.RequestID == "" {
+		return errors.New("request_id is required")
+	}
+	now := time.Now().UTC().Format(time.RFC3339Nano)
 	policyVersion := any(nil)
 	policyJSON := any(nil)
 	if request.PolicyJSON != "" {
 		policyVersion = 1
 		policyJSON = request.PolicyJSON
 	}
-	if _, err = tx.Exec(`
+	if _, err := tx.Exec(`
 INSERT INTO recommendation_requests(
   request_id, session_id, reason, policy_version, model_version,
   candidate_count, latency_ms, created_at, policy_schema_version, policy_json, profile_id
@@ -155,7 +162,7 @@ INSERT INTO recommendation_requests(
 		if impressionID == "" {
 			continue
 		}
-		if _, err = tx.Exec(`
+		if _, err := tx.Exec(`
 UPDATE recommendation_impressions
 SET outcome='superseded', closed_at=?
 WHERE profile_id=? AND impression_id=? AND outcome='pending' AND played_at IS NULL AND closed_at IS NULL`,
@@ -190,6 +197,25 @@ INSERT INTO recommendation_impressions(
 			return err
 		}
 	}
+	return nil
+}
+
+// ReplaceCurrentImpression abandons the previous occurrence only if the
+// replacement can be created.
+func (s *Store) ReplaceCurrentImpression(displaced []string, request RecommendationRequest, items ...RecommendationImpression) error {
+	tx, err := s.DB.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	for _, previous := range displaced {
+		if err := s.abandonImpression(tx, request.SessionID, previous); err != nil {
+			return err
+		}
+	}
+	if err := s.createRecommendationRequest(tx, request, items, nil); err != nil {
+		return err
+	}
 	return tx.Commit()
 }
 
@@ -198,7 +224,14 @@ type ImpressionRef struct {
 	RequestID    string
 	Source       string
 	Played       bool
+	Closed       bool
+	Repeat       bool
 }
+
+const impressionRefColumns = `impression_id, COALESCE(request_id,''), source, played_at IS NOT NULL,
+    (closed_at IS NOT NULL OR outcome != 'pending'),
+    EXISTS (SELECT 1 FROM recommendation_requests r
+        WHERE r.request_id=i.request_id AND r.profile_id=i.profile_id AND r.reason='repeat')`
 
 func (s *Store) ResolveImpression(
 	impressionID, sessionID string,
@@ -207,16 +240,16 @@ func (s *Store) ResolveImpression(
 	var ref ImpressionRef
 	if impressionID != "" {
 		err := s.DB.QueryRow(`
-SELECT impression_id, COALESCE(request_id,''), source, played_at IS NOT NULL
-FROM recommendation_impressions
+SELECT `+impressionRefColumns+`
+FROM recommendation_impressions i
 WHERE profile_id=? AND impression_id=? AND session_id=? AND track_id=? AND legacy=0`,
 			s.ProfileID, impressionID, sessionID, trackID,
-		).Scan(&ref.ImpressionID, &ref.RequestID, &ref.Source, &ref.Played)
+		).Scan(&ref.ImpressionID, &ref.RequestID, &ref.Source, &ref.Played, &ref.Closed, &ref.Repeat)
 		return ref, err
 	}
 	rows, err := s.DB.Query(`
-SELECT impression_id, COALESCE(request_id,''), source, played_at IS NOT NULL
-FROM recommendation_impressions
+SELECT `+impressionRefColumns+`
+FROM recommendation_impressions i
 WHERE profile_id=? AND session_id=? AND track_id=? AND outcome='pending'
   AND closed_at IS NULL AND legacy=0
 ORDER BY queued_at DESC LIMIT 2`, s.ProfileID, sessionID, trackID)
@@ -227,7 +260,7 @@ ORDER BY queued_at DESC LIMIT 2`, s.ProfileID, sessionID, trackID)
 	var refs []ImpressionRef
 	for rows.Next() {
 		var candidate ImpressionRef
-		if err := rows.Scan(&candidate.ImpressionID, &candidate.RequestID, &candidate.Source, &candidate.Played); err != nil {
+		if err := rows.Scan(&candidate.ImpressionID, &candidate.RequestID, &candidate.Source, &candidate.Played, &candidate.Closed, &candidate.Repeat); err != nil {
 			return ref, err
 		}
 		refs = append(refs, candidate)
@@ -260,6 +293,8 @@ type LifecycleEvent struct {
 	ListenedSec   *float64
 	ListenedRatio float64
 	Outcome       string
+	// A client may start an upcoming radio impression before asking for Next.
+	DisplacedImpressionID string
 }
 
 type LifecycleResult struct {
@@ -269,12 +304,26 @@ type LifecycleResult struct {
 	// transition because the impression was already closed, or an earlier
 	// track_end/skip for it is already stored.
 	AlreadyClosed bool
+	Abandoned     bool
 }
 
 // ApplyLifecycleEvent appends an event exactly once and conditionally advances
 // the linked impression. Derived track_stats are changed only when the
 // lifecycle transition itself wins, making browser retries harmless.
 func (s *Store) ApplyLifecycleEvent(ev LifecycleEvent) (LifecycleResult, error) {
+	return s.applyLifecycleEvent(ev, nil)
+}
+
+func (s *Store) ApplyRepeatEvent(ev LifecycleEvent, request RecommendationRequest, item RecommendationImpression, session PlaySessionRow) (LifecycleResult, error) {
+	return s.applyLifecycleEvent(ev, func(tx *Tx) error {
+		if err := s.createRecommendationRequest(tx, request, []RecommendationImpression{item}, nil); err != nil {
+			return fmt.Errorf("create repeat impression: %w", err)
+		}
+		return s.upsertPlaySession(tx, session)
+	})
+}
+
+func (s *Store) applyLifecycleEvent(ev LifecycleEvent, onChange func(*Tx) error) (LifecycleResult, error) {
 	if ev.EventID == "" {
 		return LifecycleResult{}, errors.New("event_id is required")
 	}
@@ -317,6 +366,9 @@ WHERE profile_id=? AND impression_id=? AND session_id=? AND track_id=? AND legac
 			out.LifecycleChanged, _ = changed(result)
 		}
 		if err == nil && out.LifecycleChanged {
+			err = s.abandonImpression(tx, ev.SessionID, ev.DisplacedImpressionID)
+		}
+		if err == nil && out.LifecycleChanged {
 			_, err = tx.Exec(`
 INSERT INTO track_stats(track_id, plays, last_played_at, updated_at, profile_id)
 VALUES (?,1,?,?,?)
@@ -324,30 +376,34 @@ ON CONFLICT(profile_id,track_id) DO UPDATE SET
   plays=track_stats.plays+1, last_played_at=excluded.last_played_at,
   updated_at=excluded.updated_at`, ev.TrackID, nowText, nowText, s.ProfileID)
 		}
-	case "track_end", "skip":
+	case "track_end", "skip", "playback_error":
 		if ev.ImpressionID != "" {
-			result, err = tx.Exec(`
+			var outcome string
+			err = tx.QueryRow(`
 UPDATE recommendation_impressions
-SET outcome=?, listened_ratio=?, closed_at=?
+SET outcome=CASE WHEN played_at IS NULL THEN 'abandoned' ELSE ? END,
+    listened_ratio=?, closed_at=?
 WHERE profile_id=? AND impression_id=? AND session_id=? AND track_id=? AND legacy=0
-  AND outcome='pending' AND played_at IS NOT NULL AND closed_at IS NULL`,
-				ev.Outcome, ev.ListenedRatio, nowText, s.ProfileID, ev.ImpressionID, ev.SessionID, ev.TrackID)
+  AND outcome='pending' AND closed_at IS NULL
+RETURNING outcome`,
+				ev.Outcome, ev.ListenedRatio, nowText, s.ProfileID, ev.ImpressionID, ev.SessionID, ev.TrackID).Scan(&outcome)
 			if err == nil {
-				out.LifecycleChanged, _ = changed(result)
+				out.LifecycleChanged = true
+				out.Abandoned = outcome == "abandoned"
 			}
-			if err == nil && !out.LifecycleChanged {
+			if errors.Is(err, sql.ErrNoRows) {
 				out.AlreadyClosed, err = s.impressionAlreadyClosed(tx, ev)
 			}
 		} else if err == nil {
 			var prior int
 			err = tx.QueryRow(`
 SELECT COUNT(*) FROM listening_history
-WHERE profile_id=? AND session_id=? AND track_id=? AND action IN ('track_end','skip') AND event_id!=?`,
+WHERE profile_id=? AND session_id=? AND track_id=? AND action IN ('track_end','skip','playback_error') AND event_id!=?`,
 				s.ProfileID, ev.SessionID, ev.TrackID, ev.EventID).Scan(&prior)
 			out.LifecycleChanged = err == nil && prior == 0
 			out.AlreadyClosed = err == nil && prior > 0
 		}
-		if err == nil && out.LifecycleChanged {
+		if err == nil && out.LifecycleChanged && !out.Abandoned && ev.Type != "playback_error" {
 			finish, partial, early := 0, 0, 0
 			switch ev.Outcome {
 			case "finished":
@@ -409,6 +465,11 @@ ON CONFLICT(profile_id,track_id) DO UPDATE SET
 	if err != nil {
 		return LifecycleResult{}, err
 	}
+	if out.LifecycleChanged && onChange != nil {
+		if err := onChange(tx); err != nil {
+			return LifecycleResult{}, err
+		}
+	}
 	if err := tx.Commit(); err != nil {
 		return LifecycleResult{}, err
 	}
@@ -435,7 +496,7 @@ WHERE profile_id=? AND impression_id=? AND session_id=? AND track_id=? AND legac
 	var prior int
 	if err := tx.QueryRow(`
 SELECT COUNT(*) FROM listening_history
-WHERE profile_id=? AND impression_id=? AND action IN ('track_end','skip') AND event_id!=?`,
+WHERE profile_id=? AND impression_id=? AND action IN ('track_end','skip','playback_error') AND event_id!=?`,
 		s.ProfileID, ev.ImpressionID, ev.EventID).Scan(&prior); err != nil {
 		return false, err
 	}
@@ -488,6 +549,22 @@ WHERE profile_id=? AND track_id=?`, nowText, s.ProfileID, trackID); err != nil {
 func changed(result sql.Result) (bool, error) {
 	n, err := result.RowsAffected()
 	return n > 0, err
+}
+
+// AbandonFixedOccurrence closes only the displaced row, without training on a jump.
+func (s *Store) AbandonFixedOccurrence(sessionID, impressionID string) error {
+	return s.abandonImpression(s.DB, sessionID, impressionID)
+}
+
+func (s *Store) abandonImpression(query sqlQuery, sessionID, impressionID string) error {
+	if impressionID == "" {
+		return nil
+	}
+	_, err := query.Exec(`
+UPDATE recommendation_impressions SET outcome='abandoned', closed_at=?
+WHERE profile_id=? AND session_id=? AND impression_id=? AND outcome='pending' AND closed_at IS NULL`,
+		time.Now().UTC().Format(time.RFC3339Nano), s.ProfileID, sessionID, impressionID)
+	return err
 }
 
 func (s *Store) AbandonSessionImpressions(sessionID string) error {

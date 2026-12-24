@@ -25,15 +25,28 @@ struct LibraryView: View {
     @State private var albums: [AlbumItem] = []
     @State private var favorites = FavoritesResponse()
     @State private var loaded = false
-    @State private var loadFailed = false
+    @State private var loadIssue: LoadIssue?
+    private var loadFailed: Bool { loadIssue != nil }
+    @State private var catalogRevision = 0
+    @State private var filtered = CatalogResults()
+    @State private var appliedFilter: CatalogQuery?
+    private var filterReady: Bool { query.isEmpty || appliedFilter == filterKey }
+    private var filterKey: CatalogQuery { CatalogQuery(text: query, revision: catalogRevision) }
+    private var visibleCatalog: CatalogResults {
+        if query.isEmpty { return CatalogResults(tracks: tracks, artists: artists, albums: albums) }
+        return appliedFilter == filterKey ? filtered : CatalogResults()
+    }
 
     var body: some View {
         List {
             Section {
                 header.collectionHeaderRow()
             }
-            if loadFailed {
-                Button("Не удалось загрузить библиотеку. Повторить") { Task { await load() } }
+            if !query.isEmpty && appliedFilter != filterKey {
+                ProgressView().frame(maxWidth: .infinity).collectionRow()
+            }
+            if let loadIssue {
+                Button(loadIssue.message + " · Повторить") { Task { await load() } }
                     .collectionRow()
             } else if !loaded {
                 ProgressView().frame(maxWidth: .infinity).collectionRow()
@@ -53,6 +66,7 @@ struct LibraryView: View {
         .scrollDismissesKeyboard(.interactively)
         .refreshable { await load() }
         .task { if !loaded { await load() } }
+        .task(id: filterKey) { [key = filterKey] in await updateFilter(key) }
         .onChange(of: app.homeRevision) { _ in Task { await loadFavorites() } }
         .onChange(of: app.offlineLaunch) { offline in if !offline { Task { await load() } } }
     }
@@ -135,7 +149,8 @@ struct LibraryView: View {
     private var tracksSection: some View {
         let list = filteredTracks
         Section {
-            ForEach(Array(list.enumerated()), id: \.element.id) { i, t in
+            ForEach(list.indices, id: \.self) { i in
+                let t = list[i]
                 TrackRow(track: t) { playFromLibrary(list, at: i) }
                     .collectionTrackRow()
             }
@@ -144,31 +159,31 @@ struct LibraryView: View {
                 allHeader(query.isEmpty ? "Недавно добавлены" : "Найдено · \(list.count)")
             }
         }
-        if loaded && list.isEmpty {
+        if loaded && filterReady && list.isEmpty {
             EmptyHint(text: query.isEmpty ? "Треков нет" : "Ничего не найдено").collectionRow()
         }
     }
 
     @ViewBuilder
     private var artistsSection: some View {
-        let found = artists.filter { matches($0.artist) }
+        let found = visibleCatalog.artists
         ForEach(found) { artistRow($0) }
-        if loaded && found.isEmpty { EmptyHint(text: "Ничего не найдено").collectionRow() }
+        if loaded && filterReady && found.isEmpty { EmptyHint(text: "Ничего не найдено").collectionRow() }
     }
 
     @ViewBuilder
     private var albumsSection: some View {
-        let found = albums.filter { matches($0.album) || matches($0.artist ?? "") }
+        let found = visibleCatalog.albums
         ForEach(found) { albumRow($0) }
-        if loaded && found.isEmpty { EmptyHint(text: "Ничего не найдено").collectionRow() }
+        if loaded && filterReady && found.isEmpty { EmptyHint(text: "Ничего не найдено").collectionRow() }
     }
 
     /// «Все»: one search over artists, albums and tracks. Each block is a short preview
     /// with a button to the full list of that kind (the query stays in the search field).
     @ViewBuilder
     private var allSection: some View {
-        let foundArtists = artists.filter { matches($0.artist) }
-        let foundAlbums = albums.filter { matches($0.album) || matches($0.artist ?? "") }
+        let foundArtists = visibleCatalog.artists
+        let foundAlbums = visibleCatalog.albums
         let foundTracks = filteredTracks
         let limit = query.trimmingCharacters(in: .whitespaces).isEmpty ? 5 : 8
         if !foundArtists.isEmpty {
@@ -186,14 +201,15 @@ struct LibraryView: View {
         if !foundTracks.isEmpty {
             Section {
                 let shown = Array(foundTracks.prefix(limit * 2))
-                ForEach(Array(shown.enumerated()), id: \.element.id) { i, t in
+                ForEach(shown.indices, id: \.self) { i in
+                    let t = shown[i]
                     TrackRow(track: t) { playFromLibrary(shown, at: i) }
                         .collectionTrackRow()
                 }
                 showAll("Все треки", count: foundTracks.count, shown: limit * 2, segment: .tracks)
             } header: { allHeader("Треки") }
         }
-        if loaded && foundArtists.isEmpty && foundAlbums.isEmpty && foundTracks.isEmpty {
+        if loaded && filterReady && foundArtists.isEmpty && foundAlbums.isEmpty && foundTracks.isEmpty {
             EmptyHint(text: query.isEmpty ? "Библиотека пуста" : "Ничего не найдено").collectionRow()
         }
     }
@@ -255,15 +271,25 @@ struct LibraryView: View {
 
     // MARK: Helpers
 
-    private var filteredTracks: [Track] { query.isEmpty ? tracks : tracks.filter { matchesTrack($0) } }
+    private var filteredTracks: [Track] { visibleCatalog.tracks }
 
     private func matches(_ s: String) -> Bool {
         let q = query.trimmingCharacters(in: .whitespaces)
         return q.isEmpty || s.localizedCaseInsensitiveContains(q)
     }
 
-    private func matchesTrack(_ t: Track) -> Bool {
-        matches(t.title ?? "") || matches(t.artist ?? "") || matches(t.album ?? "")
+    private func updateFilter(_ key: CatalogQuery) async {
+        guard !key.text.isEmpty else { return }
+        do { try await Task.sleep(for: .milliseconds(150)) } catch { return }
+        let (t, a, b) = (tracks, artists, albums)
+        let value = await CatalogFilter.background {
+            let filter = CatalogFilter(key.text, mode: .phrase)
+            return CatalogResults(tracks: filter.tracks(t), artists: filter.filter(a) { [$0.artist] },
+                                  albums: filter.filter(b) { [$0.album, $0.artist ?? ""] })
+        }
+        guard !Task.isCancelled, filterKey.accepts(key) else { return }
+        filtered = value
+        appliedFilter = key
     }
 
     /// Plays the visible list from the tapped row, so playback continues through it.
@@ -277,7 +303,7 @@ struct LibraryView: View {
 
     /// Artists of a track list: each credited artist, by number of tracks; the cover is
     /// the first of their tracks that has artwork.
-    static func groupArtists(_ tracks: [Track]) -> [ArtistItem] {
+    nonisolated static func groupArtists(_ tracks: [Track]) -> [ArtistItem] {
         var by: [String: ArtistItem] = [:]
         var hasArt: Set<String> = []
         for t in tracks {
@@ -301,18 +327,21 @@ struct LibraryView: View {
 
     private func load() async {
         let api = app.api
-        async let t = try? api.library()
+        async let t = loadResult { try await api.library() }
         async let ar = try? api.artists()
         async let al = try? api.albums()
         async let f = try? api.favorites()
         // The catalog endpoint returns ascending track IDs. Reverse once, keeping
         // the current order intact when a refresh fails.
-        let catalog = await t
-        loadFailed = catalog == nil
+        let response = await t
+        let catalog = try? response.get()
+        guard !Task.isCancelled else { return }
+        loadIssue = response.loadIssue
         if let catalog {
             // Derive covers in catalog order, as before. The radio index can omit artists.
-            let grouped = Self.groupArtists(catalog)
-            tracks = Array(catalog.reversed())
+            let (grouped, ordered) = await CatalogFilter.background { (Self.groupArtists(catalog), Array(catalog.reversed())) }
+            guard !Task.isCancelled else { return }
+            tracks = ordered
             artists = grouped.isEmpty ? (await ar ?? artists) : grouped
             loaded = true
         } else if artists.isEmpty {
@@ -320,6 +349,7 @@ struct LibraryView: View {
         }
         albums = await al ?? albums
         favorites = await f ?? favorites
+        catalogRevision += 1
     }
 
     private func loadFavorites() async {

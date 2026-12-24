@@ -1,9 +1,11 @@
 package playback
 
 import (
+	"fmt"
 	"strings"
 	"time"
 
+	"github.com/torwin-job/musik/player/internal/db"
 	"github.com/torwin-job/musik/player/internal/queue"
 )
 
@@ -117,6 +119,13 @@ func (e *Engine) StartFixed(ids []int64, mode, name, kind string, startIndex int
 	return sess
 }
 
+func (e *Engine) leaveFixedOccurrence(sess *Session) error {
+	if sess.CurrentItem.ImpressionID == "" {
+		return nil
+	}
+	return e.Store.AbandonFixedOccurrence(sess.ID, sess.CurrentItem.ImpressionID)
+}
+
 func (e *Engine) Jump(sess *Session, index *int, trackID int64) error {
 	if len(sess.DailyIDs) > 0 {
 		pos := -1
@@ -133,6 +142,9 @@ func (e *Engine) Jump(sess *Session, index *int, trackID int64) error {
 		}
 		if pos < 0 || pos >= len(sess.DailyIDs) {
 			return ErrTrackNotInPlaylist
+		}
+		if err := e.leaveFixedOccurrence(sess); err != nil {
+			return err
 		}
 		sess.DailyPos = pos
 		sess.Current = sess.DailyIDs[pos]
@@ -211,29 +223,58 @@ func (e *Engine) Back(sess *Session) error {
 		if sess.DailyPos <= 0 {
 			return ErrNoPrevious
 		}
-		sess.DailyPos--
-		sess.Current = sess.DailyIDs[sess.DailyPos]
+		pos := sess.DailyPos - 1
+		item, request, impression := e.currentImpression(sess, sess.DailyIDs[pos], "back", "back")
+		if err := e.Store.ReplaceCurrentImpression([]string{sess.CurrentItem.ImpressionID}, request, impression); err != nil {
+			return fmt.Errorf("create back impression: %w", err)
+		}
+		sess.DailyPos = pos
+		sess.Current = item.TrackID
 		sess.Prev = 0
 		if sess.DailyPos > 0 {
 			sess.Prev = sess.DailyIDs[sess.DailyPos-1]
 		}
-		sess.CurrentItem = queue.Item{}
+		sess.CurrentItem = item
 		e.ExcludeTrack(sess, sess.Current)
 		e.RebuildFixedQueue(sess)
-		e.createCurrentImpression(sess, "back", "back")
 		return nil
 	}
 	if len(sess.BackStack) == 0 {
 		return ErrNoPrevious
 	}
-	sess.Personal.LastEarlySkip = 0
 	prev := sess.BackStack[len(sess.BackStack)-1]
-	sess.BackStack = sess.BackStack[:len(sess.BackStack)-1]
 	cur := sess.CurrentItem
 	if cur.TrackID != sess.Current {
 		cur = e.trackItem(sess.Current)
 	}
-	if cur.TrackID != 0 && (len(sess.Queue) == 0 || sess.Queue[0].TrackID != cur.TrackID) {
+	requeue := cur.TrackID != 0 && (len(sess.Queue) == 0 || sess.Queue[0].TrackID != cur.TrackID)
+	if sess.Mode != "share" {
+		item, request, impression := e.currentImpression(sess, prev.TrackID, "back", "back")
+		items := []db.RecommendationImpression{impression}
+		displaced := sess.CurrentItem.ImpressionID
+		if requeue && cur.ImpressionID != "" {
+			ref, err := e.Store.ResolveImpression(cur.ImpressionID, sess.ID, cur.TrackID)
+			if err != nil {
+				return err
+			}
+			if ref.Played || ref.Closed {
+				// Returning to a played queue item requires a new occurrence.
+				var next db.RecommendationImpression
+				cur, _, next = e.currentImpression(sess, cur.TrackID, "back", "back")
+				cur.RequestID, next.RequestID, next.Position = request.RequestID, request.RequestID, 1
+				items = append(items, next)
+			} else {
+				displaced = "" // The unplayed occurrence is still in the queue.
+			}
+		}
+		if err := e.Store.ReplaceCurrentImpression([]string{displaced, prev.ImpressionID}, request, items...); err != nil {
+			return fmt.Errorf("create back impression: %w", err)
+		}
+		prev = item
+	}
+	sess.Personal.LastEarlySkip = 0
+	sess.BackStack = sess.BackStack[:len(sess.BackStack)-1]
+	if requeue {
 		sess.Queue = append([]queue.Item{cur}, sess.Queue...)
 	}
 	sess.Prev = 0
@@ -242,7 +283,6 @@ func (e *Engine) Back(sess *Session) error {
 	}
 	sess.Current = prev.TrackID
 	sess.CurrentItem = prev
-	e.createCurrentImpression(sess, "back", "back")
 	sess.UpdatedAt = time.Now()
 	e.persistLocked(sess)
 	e.warm(sess)

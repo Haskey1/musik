@@ -4,7 +4,7 @@ name: Musik
 options:
   bundleIdPrefix: app.musik
   deploymentTarget:
-    iOS: "16.0"
+    iOS: "17.0"
   createIntermediateGroups: true
 settings:
   base:

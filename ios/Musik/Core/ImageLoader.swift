@@ -7,40 +7,79 @@ import UIKit
 final class ImageLoader: @unchecked Sendable {
     static let shared = ImageLoader()
 
-    private let cache = NSCache<NSURL, UIImage>()
-    private var missing: [URL: Date] = [:]
+    private let cache = NSCache<NSString, UIImage>()
     private let lock = NSLock()
+    private var generation = UUID()
+    private var missing: [String: Date] = [:]
+    private var inFlight: [String: Task<UIImage?, Never>] = [:]
     weak var api: APIClient?
 
-    init() {
-        cache.countLimit = 400
+    init() { cache.countLimit = 400 }
+
+    private func key(_ url: URL, scope: String) -> String {
+        "\(generation.uuidString)|\(scope)|\(url.absoluteString)"
     }
 
-    func cached(_ url: URL) -> UIImage? { cache.object(forKey: url as NSURL) }
+    func cached(_ url: URL) -> UIImage? {
+        guard let api else { return nil }
+        let scope = api.artworkScope(url)
+        return lock.withLock { cache.object(forKey: key(url, scope: scope) as NSString) }
+    }
 
     func image(_ url: URL) async -> UIImage? {
-        if let img = cached(url) { return img }
-        let known404 = lock.withLock { (missing[url] ?? .distantPast) > Date() }
-        guard !known404, let api else { return nil }
-        do {
+        guard !Task.isCancelled, let api else { return nil }
+        let scope = api.artworkScope(url)
+        return await image(url, scope: scope) {
             let data = try await api.data(from: url)
-            // Decode here, off the main thread; otherwise the JPEG is decoded lazily on the
-            // first draw, which is what makes a scrolling list hitch.
-            guard let raw = UIImage(data: data) else { return nil }
-            let img = raw.preparingForDisplay() ?? raw
-            cache.setObject(img, forKey: url as NSURL)
-            return img
-        } catch let e as APIError where e.isNotFound {
-            lock.withLock { missing[url] = Date().addingTimeInterval(120) }
-            return nil
-        } catch {
-            return nil
+            guard api.artworkScope(url) == scope else { throw CancellationError() }
+            return data
         }
     }
 
+    func image(_ url: URL, scope: String, fetch: @escaping @Sendable () async throws -> Data) async -> UIImage? {
+        let task: Task<UIImage?, Never>? = lock.withLock {
+            let key = key(url, scope: scope)
+            let generation = self.generation
+            if let hit = cache.object(forKey: key as NSString) { return Task { hit } }
+            if let ongoing = inFlight[key] { return ongoing }
+            if let until = missing[key], until > Date() { return nil }
+            missing.removeValue(forKey: key)
+            let task = Task.detached { [self] () -> UIImage? in
+                var image: UIImage?
+                var notFound = false
+                do {
+                    if let raw = UIImage(data: try await fetch()) {
+                        image = raw.preparingForDisplay() ?? raw
+                    }
+                } catch let error as APIError { notFound = error.isNotFound }
+                catch { }
+                return lock.withLock {
+                    guard self.generation == generation else { return nil }
+                    inFlight[key] = nil
+                    if let image { cache.setObject(image, forKey: key as NSString) }
+                    if notFound {
+                        if missing.count >= 400 { missing = missing.filter { $0.value > Date() } }
+                        if missing.count >= 400 { missing.removeAll() }
+                        missing[key] = Date().addingTimeInterval(120)
+                    }
+                    return image
+                }
+            }
+            inFlight[key] = task
+            return task
+        }
+        let result = await task?.value
+        return Task.isCancelled ? nil : result
+    }
+
     func clear() {
-        cache.removeAllObjects()
-        lock.withLock { missing.removeAll() }
+        lock.withLock {
+            generation = UUID()
+            inFlight.values.forEach { $0.cancel() }
+            inFlight.removeAll()
+            cache.removeAllObjects()
+            missing.removeAll()
+        }
     }
 }
 
@@ -55,6 +94,9 @@ struct ArtworkView: View {
     var photo: URL? = nil
     var alternate: URL? = nil
 
+    @EnvironmentObject private var app: AppState
+    @State private var artworkVersions: [Int: String] = [:]
+    private var revision: String? { trackId.flatMap { artworkVersions[$0] } }
     @State private var image: UIImage?
 
     var body: some View {
@@ -66,13 +108,19 @@ struct ArtworkView: View {
             .overlay { content }
             .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
             .contentShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
-            .task(id: LoadKey(trackId: trackId, photo: photo, alternate: alternate)) { await load() }
+            .onReceive(OfflineStore.shared.$artworkRevisions) { versions in
+                artworkVersions = versions
+            }
+            .task(id: LoadKey(trackId: trackId, size: size, server: app.settings.baseURL, photo: photo, alternate: alternate, revision: revision)) { await load() }
     }
 
-    private struct LoadKey: Hashable {
+    struct LoadKey: Hashable {
         let trackId: Int?
+        let size: Int
+        let server: String
         let photo: URL?
         let alternate: URL?
+        var revision: String? = nil
     }
 
     @ViewBuilder
@@ -104,23 +152,31 @@ struct ArtworkView: View {
                 image = hit
                 return
             }
-            if let loaded = await ImageLoader.shared.image(photo) {
+            if let loaded = await ImageLoader.shared.image(photo), !Task.isCancelled {
                 withAnimation(.easeOut(duration: 0.25)) { image = loaded }
                 return
             }
         }
         guard let trackId else { return }
-        if OfflineStore.shared.isSaved(trackId),
-           let local = await OfflineStore.savedArtwork(trackId, size: size) {
+        if revision == nil, OfflineStore.shared.isSaved(trackId),
+           let local = await OfflineStore.savedArtwork(trackId, size: size), !Task.isCancelled {
             image = local
             return
         }
-        guard let url = ImageLoader.shared.api?.artworkURL(trackId: trackId, width: size) else { return }
+        guard !Task.isCancelled else { return }
+        guard let url = ImageLoader.shared.api?.artworkURL(trackId: trackId, width: size, revision: revision) else {
+            let local = await OfflineStore.savedArtwork(trackId, size: size)
+            if !Task.isCancelled { image = local }
+            return
+        }
         if let hit = ImageLoader.shared.cached(url) {
             image = hit
             return
         }
         var loaded = await ImageLoader.shared.image(url)
+        if loaded == nil, !Task.isCancelled, revision != nil {
+            loaded = await OfflineStore.savedArtwork(trackId, size: size)
+        }
         if loaded == nil, !Task.isCancelled, let alternate {
             loaded = await ImageLoader.shared.image(alternate)
         }

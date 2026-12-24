@@ -31,6 +31,8 @@ struct ListeningStatisticsSection: View {
                 }
             }
             .padding(16)
+            .frame(maxWidth: 720)
+            .frame(maxWidth: .infinity)
         }
         .collectionScreen("Статистика")
         .task { await load() }

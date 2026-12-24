@@ -15,8 +15,22 @@ private struct ErrorEnvelope: Decodable {
     let code: String?
 }
 
-/// Thin JSON client for the Go player (`:8787`). Auth is a Bearer token when one is
-/// stored, otherwise the `musik_session` cookie set by password login.
+final class OriginPolicy: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+    static func allows(_ source: URL?, _ target: URL?) -> Bool {
+        guard let source, let target, let host = source.host, let scheme = source.scheme?.lowercased(),
+              ["http", "https"].contains(scheme), target.scheme?.lowercased() == scheme,
+              target.host?.lowercased() == host.lowercased(), target.user == nil, target.password == nil else { return false }
+        let port = scheme == "https" ? 443 : 80
+        return (source.port ?? port) == (target.port ?? port)
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
+        completionHandler(Self.allows(task.originalRequest?.url, request.url) ? request : nil)
+    }
+}
+
+/// Thin JSON client using a Bearer token or the password login cookie.
 final class APIClient: @unchecked Sendable {
     let settings: Settings
     let session: URLSession
@@ -36,7 +50,7 @@ final class APIClient: @unchecked Sendable {
         cfg.httpCookieAcceptPolicy = .always
         cfg.urlCache = URLCache(memoryCapacity: 32 << 20, diskCapacity: 256 << 20)
         cfg.timeoutIntervalForRequest = 20
-        session = URLSession(configuration: cfg)
+        session = URLSession(configuration: cfg, delegate: OriginPolicy(), delegateQueue: nil)
     }
 
     // MARK: URLs
@@ -55,10 +69,15 @@ final class APIClient: @unchecked Sendable {
             comps.percentEncodedQuery = comps.percentEncodedQuery?
                 .replacingOccurrences(of: "+", with: "%2B")
         }
-        guard let url = comps.url else {
+        guard let url = comps.url, OriginPolicy.allows(URL(string: baseURL), url) else {
             throw APIError(status: 0, code: "bad_url", message: "Неверный адрес сервера")
         }
         return url
+    }
+
+    func mediaItem(for url: URL) throws -> MediaItem {
+        guard OriginPolicy.allows(URL(string: settings.baseURL), url) else { throw URLError(.badURL) }
+        return MediaItem(url: url, headers: authHeaders())
     }
 
     func authHeaders() -> [String: String] {
@@ -72,8 +91,28 @@ final class APIClient: @unchecked Sendable {
         HTTPCookieStorage.shared.cookies(for: url) ?? []
     }
 
-    func artworkURL(trackId: Int, width: Int) -> URL? {
-        try? url("/api/artwork/\(trackId)", query: [URLQueryItem(name: "w", value: String(width))])
+    private let artworkLock = NSLock()
+    private var artworkToken: String?
+    private var artworkCookies: Set<String> = []
+    private var artworkIdentity = UUID()
+
+    func artworkScope(_ url: URL) -> String {
+        let token = settings.token
+        let cookies = Set(self.cookies(for: url).map { "\($0.domain)|\($0.path)|\($0.name)=\($0.value)" })
+        return artworkLock.withLock {
+            if artworkToken != token || artworkCookies != cookies {
+                artworkToken = token
+                artworkCookies = cookies
+                artworkIdentity = UUID()
+            }
+            return artworkIdentity.uuidString
+        }
+    }
+
+    func artworkURL(trackId: Int, width: Int, revision: String? = nil) -> URL? {
+        var query = [URLQueryItem(name: "w", value: String(width))]
+        if let revision { query.append(.init(name: "revision", value: revision)) }
+        return try? url("/api/artwork/\(trackId)", query: query)
     }
 
     func streamURL(for track: Track) -> URL? {
@@ -84,8 +123,11 @@ final class APIClient: @unchecked Sendable {
 
     /// AVPlayer does not use URLSession, so the player asks for this switch when its
     /// stream fails. The next stream URL is then built on the fallback domain.
-    func switchToFallback() -> Bool {
-        settings.activateFallback(after: settings.baseURL) != nil
+    func switchToFallback(after failedBase: String) -> Bool {
+        guard failedBase == Settings.builtInServer, !failedBase.isEmpty else { return false }
+        if settings.activateFallback(after: failedBase) != nil { return true }
+        return !Settings.builtInFallbackServer.isEmpty && settings.baseURL == Settings.builtInFallbackServer
+            && failedBase != settings.baseURL
     }
 
     // MARK: Requests
@@ -180,6 +222,7 @@ final class APIClient: @unchecked Sendable {
     }
 
     private func performData(from url: URL) async throws -> Data {
+        guard OriginPolicy.allows(URL(string: settings.baseURL), url) else { throw URLError(.badURL) }
         var req = URLRequest(url: url)
         for (k, v) in authHeaders() { req.setValue(v, forHTTPHeaderField: k) }
         let data: Data
@@ -217,6 +260,7 @@ final class APIClient: @unchecked Sendable {
     }
 
     private func performDownload(from url: URL, timeout: TimeInterval) async throws -> (URL, URLResponse) {
+        guard OriginPolicy.allows(URL(string: settings.baseURL), url) else { throw URLError(.badURL) }
         var req = URLRequest(url: url)
         req.timeoutInterval = timeout
         for (k, v) in authHeaders() { req.setValue(v, forHTTPHeaderField: k) }

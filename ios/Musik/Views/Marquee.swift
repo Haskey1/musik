@@ -9,6 +9,7 @@ struct MarqueeText: View {
     let text: String
     var font: Font = .subheadline
     var centered = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     @State private var textWidth: CGFloat = 0
     @State private var boxWidth: CGFloat = 0
@@ -17,6 +18,15 @@ struct MarqueeText: View {
     private var overflow: CGFloat { max(0, textWidth - boxWidth) }
 
     var body: some View {
+        if reduceMotion {
+            Text(text).font(font).multilineTextAlignment(centered ? .center : .leading)
+                .frame(maxWidth: .infinity, alignment: centered ? .center : .leading)
+        } else {
+            movingText
+        }
+    }
+
+    private var movingText: some View {
         // an invisible line gives the view its height and takes the width it is offered
         Text("Ag")
             .font(font)

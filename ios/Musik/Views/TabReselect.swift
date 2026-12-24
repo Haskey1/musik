@@ -8,70 +8,123 @@ extension Notification.Name {
     static let tabScrollToTop = Notification.Name("musik.tabScrollToTop")
 }
 
-/// SwiftUI's TabView doesn't say when the selected tab is tapped again, so a press
-/// recogniser on the UITabBar watches for it: the tab under the finger was already selected
-/// when the finger went down.
+/// Observe selection through the owning controller so the system determines which tab was hit.
 struct TabReselectObserver: UIViewRepresentable {
-    func makeUIView(context: Context) -> UIView { Probe(frame: .zero) }
-    func updateUIView(_ uiView: UIView, context: Context) {}
+    func makeUIView(context: Context) -> Probe { Probe(frame: .zero) }
+    func updateUIView(_ uiView: Probe, context: Context) { uiView.scheduleAttach() }
+    static func dismantleUIView(_ uiView: Probe, coordinator: ()) { uiView.detach() }
 
-    final class Probe: UIView, UIGestureRecognizerDelegate {
-        private weak var bar: UITabBar?
-        private var selectedOnDown: Int?
-        private var tappedOnDown: Int?
+    final class Probe: UIView {
+        private weak var controller: UITabBarController?
+        private let observer = SelectionDelegate()
+        private var attachTask: Task<Void, Never>?
 
         override func didMoveToWindow() {
             super.didMoveToWindow()
-            if window != nil { attach(attempt: 0) }
+            if window == nil { detach() } else { scheduleAttach() }
         }
 
-        private func attach(attempt: Int) {
-            guard bar == nil, let window else { return }
-            if let found = Self.tabBar(in: window) {
-                let press = UILongPressGestureRecognizer(target: self, action: #selector(pressed(_:)))
-                press.minimumPressDuration = 0
-                press.allowableMovement = 16
-                press.cancelsTouchesInView = false
-                press.delegate = self
-                found.addGestureRecognizer(press)
-                bar = found
-            } else if attempt < 10 {
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
-                    self?.attach(attempt: attempt + 1)
+        func scheduleAttach() {
+            guard window != nil, attachTask == nil, controller?.delegate !== observer else { return }
+            attachTask = Task { @MainActor [weak self] in
+                for _ in 0..<10 {
+                    guard !Task.isCancelled, let self, self.window != nil else { return }
+                    if let target = self.owningTabController() {
+                        self.attach(to: target)
+                        self.attachTask = nil
+                        return
+                    }
+                    do { try await Task.sleep(for: .milliseconds(200)) } catch { return }
                 }
+                self?.attachTask = nil
             }
         }
 
-        private static func tabBar(in view: UIView) -> UITabBar? {
-            if let bar = view as? UITabBar { return bar }
-            for sub in view.subviews { if let bar = tabBar(in: sub) { return bar } }
+        private func owningTabController() -> UITabBarController? {
+            var responder: UIResponder? = next
+            while let current = responder {
+                if let host = current as? UIViewController {
+                    return (host as? UITabBarController) ?? host.tabBarController ?? Self.findTab(in: host)
+                }
+                responder = current.next
+            }
             return nil
         }
 
-        func gestureRecognizer(_ g: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool { true }
-
-        private func index(at point: CGPoint, in bar: UITabBar) -> Int? {
-            guard let n = bar.items?.count, n > 0, bar.bounds.width > 0 else { return nil }
-            return min(n - 1, max(0, Int(point.x / (bar.bounds.width / CGFloat(n)))))
+        private static func findTab(in parent: UIViewController) -> UITabBarController? {
+            if let tabs = parent as? UITabBarController { return tabs }
+            return parent.children.lazy.compactMap { findTab(in: $0) }.first
         }
 
-        @objc private func pressed(_ g: UILongPressGestureRecognizer) {
-            guard let bar = g.view as? UITabBar else { return }
-            let here = index(at: g.location(in: bar), in: bar)
-            switch g.state {
-            case .began:
-                tappedOnDown = here
-                selectedOnDown = bar.selectedItem.flatMap { bar.items?.firstIndex(of: $0) }
-            case .ended:
-                if let down = selectedOnDown, down == tappedOnDown, down == here {
-                    NotificationCenter.default.post(name: .tabReselected, object: down)
-                }
-                selectedOnDown = nil
-                tappedOnDown = nil
-            default:
-                selectedOnDown = nil
-                tappedOnDown = nil
+        private func attach(to target: UITabBarController) {
+            guard target.delegate !== observer else { return }
+            restoreDelegate()
+            observer.forwarded = target.delegate
+            controller = target
+            target.delegate = observer
+        }
+
+        private func restoreDelegate() {
+            if controller?.delegate === observer { controller?.delegate = observer.forwarded }
+            controller = nil
+            observer.forwarded = nil
+        }
+
+        func detach() {
+            attachTask?.cancel()
+            attachTask = nil
+            restoreDelegate()
+        }
+    }
+
+    private final class SelectionDelegate: DelegateForwarder, UITabBarControllerDelegate {
+        private var repeated: Int?
+
+        func tabBarController(_ tabs: UITabBarController, shouldSelect viewController: UIViewController) -> Bool {
+            let allowed = forwarded?.tabBarController?(tabs, shouldSelect: viewController) ?? true
+            repeated = allowed && tabs.selectedViewController === viewController
+                ? tabs.viewControllers?.firstIndex(where: { $0 === viewController }) : nil
+            return allowed
+        }
+
+        func tabBarController(_ tabs: UITabBarController, didSelect viewController: UIViewController) {
+            let previous = repeated
+            repeated = nil
+            forwarded?.tabBarController?(tabs, didSelect: viewController)
+            if #available(iOS 18.0, *), !tabs.tabs.isEmpty,
+               responds(to: #selector(UITabBarControllerDelegate.tabBarController(_:didSelectTab:previousTab:))) { return }
+            if let previous, tabs.viewControllers?.firstIndex(where: { $0 === viewController }) == previous {
+                NotificationCenter.default.post(name: .tabReselected, object: previous)
             }
+        }
+
+        @available(iOS 18.0, *)
+        func tabBarController(_ tabs: UITabBarController, didSelectTab selectedTab: UITab, previousTab: UITab?) {
+            forwarded?.tabBarController?(tabs, didSelectTab: selectedTab, previousTab: previousTab)
+            if let previousTab, previousTab === selectedTab,
+               let index = tabs.tabs.firstIndex(where: { $0 === selectedTab }) {
+                NotificationCenter.default.post(name: .tabReselected, object: index)
+            }
+        }
+
+    }
+
+    private class DelegateForwarder: NSObject {
+        weak var forwarded: UITabBarControllerDelegate?
+
+        override func responds(to selector: Selector!) -> Bool {
+            if #available(iOS 18.0, *),
+               selector == #selector(UITabBarControllerDelegate.tabBarController(_:didSelectTab:previousTab:)) {
+                // A SwiftUI delegate that implements only the view-controller API still owns that path.
+                return forwarded?.responds(to: selector) == true ||
+                    forwarded?.responds(to: #selector(UITabBarControllerDelegate.tabBarController(_:didSelect:))) != true
+            }
+            return super.responds(to: selector) || forwarded?.responds(to: selector) == true
+        }
+
+        override func forwardingTarget(for selector: Selector!) -> Any? {
+            if forwarded?.responds(to: selector) == true { return forwarded }
+            return super.forwardingTarget(for: selector)
         }
     }
 }

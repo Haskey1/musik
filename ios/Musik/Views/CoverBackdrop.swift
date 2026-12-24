@@ -6,6 +6,7 @@ import UIKit
 /// supplies the glow, while a heavily blurred copy gives the background depth.
 /// A fixed dark veil keeps controls readable regardless of the artwork.
 struct CoverBackdrop: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let trackId: Int?
     @State private var artwork: PlayerBackdropArtwork?
 
@@ -49,7 +50,7 @@ struct CoverBackdrop: View {
                 }.value
             }
             guard !Task.isCancelled else { return }
-            withAnimation(.easeInOut(duration: 0.45)) { artwork = prepared }
+            withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.45)) { artwork = prepared }
         }
     }
 }

@@ -4,6 +4,143 @@ import XCTest
 @testable import Musik
 
 final class PlayerAndRadioTests: XCTestCase {
+    @MainActor
+    func testStartReportRetriesOriginalBodyAfterRequestOrResponseLoss() async {
+        for committedBeforeLoss in [false, true] {
+            let report = PlaybackStartReport(sessionID: "s", impressionID: "A1", occurrence: 1,
+                                             body: ["event_id": "start-1", "track_id": 11,
+                                                    "session_id": "s", "impression_id": "A1"])
+            var requests: [[String: Any]] = []
+            var recorded: Set<String> = []
+            var writes = 0
+            let send: @MainActor ([String: Any]) async throws -> EventResult = { body in
+                requests.append(body)
+                guard let id = body["event_id"] as? String else {
+                    throw URLError(.badServerResponse)
+                }
+                if requests.count == 1 && !committedBeforeLoss {
+                    throw URLError(.networkConnectionLost)
+                }
+                if recorded.insert(id).inserted { writes += 1 }
+                if requests.count == 1 { throw URLError(.networkConnectionLost) }
+                return EventResult(sessionId: "s")
+            }
+            await report.send(using: send)?.value
+            XCTAssertFalse(report.acknowledged)
+            XCTAssertEqual(writes, committedBeforeLoss ? 1 : 0)
+            await report.send(using: send)?.value
+            XCTAssertTrue(report.acknowledged)
+            XCTAssertEqual(writes, 1)
+            XCTAssertEqual(requests.count, 2)
+            XCTAssertTrue(NSDictionary(dictionary: requests[0]).isEqual(NSDictionary(dictionary: requests[1])))
+            XCTAssertNil(report.send(using: send))
+        }
+    }
+
+    @MainActor
+    func testInFlightStartDoesNotAcknowledgeReplacementOccurrence() async {
+        let report = PlaybackStartReport(sessionID: "s", impressionID: "A1", occurrence: 1,
+                                         body: ["event_id": "start-1"])
+        let replacement = PlaybackStartReport(sessionID: "s", impressionID: "A2", occurrence: 2,
+                                              body: ["event_id": "start-2"])
+        var response: CheckedContinuation<EventResult, Never>?
+        let (started, signal) = AsyncStream<Void>.makeStream()
+        let task = report.send { _ in
+            await withCheckedContinuation { continuation in
+                response = continuation
+                signal.yield(())
+            }
+        }
+        var iterator = started.makeAsyncIterator()
+        _ = await iterator.next()
+        signal.finish()
+        XCTAssertFalse(report.matches(sessionID: "s", impressionID: "A2", occurrence: 2))
+        report.cancel()
+        response?.resume(returning: EventResult(sessionId: "s"))
+        await task?.value
+        XCTAssertFalse(report.acknowledged)
+        XCTAssertFalse(replacement.acknowledged)
+        await replacement.send { _ in EventResult(sessionId: "s") }?.value
+        XCTAssertTrue(replacement.acknowledged)
+    }
+
+    @MainActor
+    func testStartReportAcceptsLegacyResponseWithoutPlaybackV2OrImpression() async throws {
+        let report = PlaybackStartReport(sessionID: "legacy", impressionID: nil, occurrence: 1,
+                                         body: ["event_id": "start", "session_id": "legacy", "track_id": 11])
+        let response = try JSONDecoder().decode(EventResult.self, from: Data(#"{"ok":true,"current":11}"#.utf8))
+        await report.send { body in
+            XCTAssertNil(body["impression_id"])
+            return response
+        }?.value
+        XCTAssertTrue(report.acknowledged)
+        XCTAssertTrue(report.matches(sessionID: "legacy", impressionID: nil, occurrence: 1))
+        XCTAssertFalse(report.matches(sessionID: "legacy", impressionID: nil, occurrence: 2))
+    }
+
+    func testRadioAnchorFields() throws {
+        for (anchor, expected) in [
+            (RadioAnchor.artist("A"), ["seed_artist": "A"]),
+            (.album("Live", artist: "A"), ["seed_album": "Live", "seed_artist": "A"]),
+            (.album("Live", artist: "B"), ["seed_album": "Live", "seed_artist": "B"]),
+            (.album("Live", artist: nil), ["seed_album": "Live"])
+        ] {
+            XCTAssertEqual(anchor.body as? [String: String], expected)
+        }
+        XCTAssertEqual(RadioAnchor.track(42).body as? [String: Int], ["seed_track_id": 42])
+    }
+
+    func testJumpIdentifiesOccurrencesAndPreservesRadioContract() {
+        func jump(_ index: Int, id: Int = 11, current: Int = 0, fixed: Bool = true) -> [String: Any]? {
+            QueueJump.body(session: "s", track: id, index: index, fixed: fixed,
+                           currentIndex: current, currentID: 11)
+        }
+        XCTAssertNil(jump(0))
+        XCTAssertEqual(jump(2)?["index"] as? Int, 2)
+        XCTAssertNil(jump(2)?["track_id"])
+        XCTAssertEqual(jump(1)?["index"] as? Int, 1)
+        XCTAssertEqual(jump(0, current: 2)?["index"] as? Int, 0)
+        XCTAssertEqual(jump(0, id: 22, fixed: false)?["track_id"] as? Int, 22)
+        XCTAssertNil(jump(1, fixed: false))
+        let list = [11, 22, 11, 33].map { Track(id: $0) }
+        XCTAssertTrue(QueueJump.canJumpOffline(list, current: 0, index: 2, id: 11))
+        XCTAssertFalse(QueueJump.canJumpOffline(list, current: 2, index: 2, id: 11))
+        XCTAssertFalse(QueueJump.canJumpOffline(list, current: 0, index: 1, id: 11))
+    }
+
+    func testRepeatRequiresServerSupportAndDoesNotInterruptCrossfade() {
+        func action(_ enabled: Bool = true, fading: Bool = false, offline: Bool = false,
+                    online: Bool = true, supported: Bool = true) -> RepeatAction {
+            RepeatAction.atEnd(enabled: enabled, fading: fading, offline: offline,
+                               online: online, supported: supported)
+        }
+        XCTAssertEqual(action(), .requestRepeat)
+        XCTAssertEqual(action(false), .advance)
+        XCTAssertEqual(action(fading: true), .advance)
+        XCTAssertEqual(action(offline: true), .restartLocal)
+        XCTAssertEqual(action(online: false), .rewind)
+        XCTAssertEqual(action(supported: false), .rewind)
+    }
+
+    func testTransportFailureIsDifferentFromUnreadableAudio() {
+        let wrapped = NSError(domain: AVFoundationErrorDomain, code: -11800,
+                              userInfo: [NSUnderlyingErrorKey: URLError(.networkConnectionLost)])
+        XCTAssertTrue(PlayerController.isNetworkError(wrapped))
+        XCTAssertFalse(PlayerController.isNetworkError(URLError(.cannotDecodeContentData)))
+        XCTAssertFalse(PlayerController.isNetworkError(URLError(.fileDoesNotExist)))
+    }
+
+    func testPlaybackFailureCallbacksAreBounded() {
+        var failures = PlaybackFailures()
+        for generation in 1...4 {
+            XCTAssertTrue(failures.claim(generation))
+            XCTAssertFalse(failures.claim(generation))
+            XCTAssertEqual(failures.shouldAdvance(), generation <= 3)
+        }
+        failures.played()
+        XCTAssertTrue(failures.shouldAdvance())
+    }
+
     func testOfflineQueueKeepsPrefetchedTracksAheadOfSavedTracks() {
         let upcoming = [Track(id: 20), Track(id: 30)]
         let saved = [Track(id: 50), Track(id: 30), Track(id: 10), Track(id: 60)]

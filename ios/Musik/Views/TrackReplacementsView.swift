@@ -29,7 +29,7 @@ struct TrackReplacement: Decodable, Identifiable {
         switch status {
         case "queued": return "Поиск в очереди"
         case "searching": return "Ищем и скачиваем версии…"
-        case "review": return "На проверке · \(candidates.count) \(candidates.count == 1 ? "версия" : "версии")"
+        case "review": return "На проверке · \(candidates.count) \(RussianCount.versions(candidates.count))"
         case "not_found": return "Подходящих версий пока нет"
         case "search_failed": return "Не удалось загрузить версии"
         case "rejected": return "Версии отклонены"
@@ -50,8 +50,8 @@ extension APIClient {
         try await get("/api/track-replacements", as: TrackReplacementsResponse.self).tracks
     }
 
-    func trackReplacement(_ id: Int) async throws -> TrackReplacement {
-        try await get("/api/track-replacements/\(id)")
+    func trackReplacement(_ id: Int, timeout: TimeInterval? = nil) async throws -> TrackReplacement {
+        try await get("/api/track-replacements/\(id)", timeout: timeout)
     }
 
     func changeTrackReplacement(_ track: TrackReplacement, action: String, candidate: Int? = nil) async throws {
@@ -63,6 +63,8 @@ extension APIClient {
 
 @MainActor
 struct TrackReplacementsView: View {
+    @Environment(\.scenePhase) private var phase
+    @State private var fetching = false
     @EnvironmentObject private var app: AppState
     @State private var tracks: [TrackReplacement]?
     @State private var error: String?
@@ -112,26 +114,30 @@ struct TrackReplacementsView: View {
         }
         .collectionScreen("Замены треков")
         .refreshable { await load() }
-        .task {
+        .task(id: [phase == .active, tracks.contains(where: \.isWorking)]) {
+            guard phase == .active else { return }
             while !Task.isCancelled {
                 await load()
-                if error != nil { break }
-                try? await Task.sleep(nanoseconds: 5_000_000_000)
+                let delay = error != nil ? 60 : (tracks.contains(where: \.isWorking) ? 5 : 45)
+                do { try await Task.sleep(for: .seconds(delay)) } catch { return }
             }
         }
     }
 
     private func load() async {
+        guard !fetching, !Task.isCancelled else { return }
+        fetching = true
+        defer { fetching = false }
         do {
             let latest = try await app.api.trackReplacements()
+            try Task.checkCancellation()
             for track in latest where track.status == "replaced" {
                 app.offline.refreshReplacedTrack(track.id, duration: track.duration, revision: track.revision)
             }
             tracks = latest
             error = nil
-        } catch is CancellationError {
         } catch {
-            self.error = error.localizedDescription
+            if let issue = LoadIssue.from(error) { self.error = issue.message }
         }
     }
 }
@@ -150,10 +156,13 @@ private struct ReplacementResults: Decodable {
 
 @MainActor
 struct TrackReplacementReview: View {
+    @Environment(\.scenePhase) private var phase
+    @State private var fetching = false
     let trackID: Int
     @EnvironmentObject private var app: AppState
     @EnvironmentObject private var player: PlayerController
     @StateObject private var preview = ReplacementPreviewPlayer()
+    @State private var resumeEpoch: Int?
     @State private var track: TrackReplacement?
     @State private var candidate: ReplacementCandidate?
     @State private var loadGeneration = 0
@@ -232,14 +241,23 @@ struct TrackReplacementReview: View {
             }
         }
         .refreshable { await load() }
-        .task {
+        .task(id: [phase == .active, track?.isWorking == true]) {
+            guard phase == .active else { return }
             while !Task.isCancelled {
                 await load()
-                if error != nil { break }
-                try? await Task.sleep(nanoseconds: 4_000_000_000)
+                let delay = error != nil ? 60 : (track?.isWorking == true ? 4 : 45)
+                do { try await Task.sleep(for: .seconds(delay)) } catch { return }
             }
         }
-        .onDisappear { preview.stop() }
+        .onReceive(NotificationCenter.default.publisher(for: AudioSessionUse.silence)) { _ in
+            resumeEpoch = nil
+            preview.pause()
+        }
+        .onDisappear {
+            preview.stop()
+            if resumeEpoch == player.routeEpoch { player.resume() }
+            resumeEpoch = nil
+        }
     }
 
     private func manualButton(_ track: TrackReplacement) -> some View {
@@ -251,6 +269,7 @@ struct TrackReplacementReview: View {
             Label("Найти вручную", systemImage: "magnifyingglass")
                 .frame(maxWidth: .infinity, minHeight: 44)
                 .background(Theme.surface, in: RoundedRectangle(cornerRadius: 13))
+                .contentShape(Rectangle())
         }
     }
 
@@ -299,7 +318,10 @@ struct TrackReplacementReview: View {
             listen(track, option: option)
         } label: {
             HStack(spacing: 12) {
-                Image(systemName: playing ? "pause.fill" : "play.fill")
+                Group {
+                    if selected && preview.requested && !playing { ProgressView() }
+                    else { Image(systemName: playing ? "pause.fill" : "play.fill") }
+                }
                     .font(.subheadline)
                     .frame(width: 38, height: 38)
                     .foregroundStyle(selected ? Theme.background : Theme.accentBright)
@@ -338,10 +360,11 @@ struct TrackReplacementReview: View {
 
     private func listen(_ track: TrackReplacement, option: ReplacementCandidate?) {
         let same = candidate?.id == option?.id
-        if same && preview.playing {
+        if same && preview.requested {
             preview.pause()
             return
         }
+        if player.isPlaying { resumeEpoch = player.routeEpoch }
         player.pause()
         if same && preview.hasItem {
             preview.play()
@@ -358,12 +381,7 @@ struct TrackReplacementReview: View {
                 url = try app.api.url("/api/stream/\(track.id)", query: [.init(name: "q", value: "aac")])
                 duration = track.duration
             }
-            var options: [String: Any] = [:]
-            let headers = app.api.authHeaders()
-            if !headers.isEmpty { options["AVURLAssetHTTPHeaderFieldsKey"] = headers }
-            let cookies = app.api.cookies(for: url)
-            if !cookies.isEmpty { options[AVURLAssetHTTPCookiesKey] = cookies }
-            preview.replace(with: AVPlayerItem(asset: AVURLAsset(url: url, options: options)), duration: duration)
+            preview.replace(with: try app.api.mediaItem(for: url), duration: duration)
             candidate = option
             error = nil
             preview.play()
@@ -372,12 +390,15 @@ struct TrackReplacementReview: View {
         }
     }
 
-    private func load(selecting videoId: String? = nil) async {
+    private func load(selecting videoId: String? = nil, force: Bool = false) async {
+        guard (!fetching || force || videoId != nil), !Task.isCancelled else { return }
+        fetching = true
         loadGeneration += 1
         let generation = loadGeneration
+        defer { if generation == loadGeneration { fetching = false } }
         do {
             let next = try await app.api.trackReplacement(trackID)
-            guard generation == loadGeneration else { return }
+            guard !Task.isCancelled, generation == loadGeneration else { return }
             if next.revision != track?.revision || next.status != track?.status {
                 confirming = false
                 let position = preview.position
@@ -399,9 +420,8 @@ struct TrackReplacementReview: View {
             }
             track = next
             error = nil
-        } catch is CancellationError {
         } catch {
-            self.error = error.localizedDescription
+            if generation == loadGeneration, let issue = LoadIssue.from(error) { self.error = issue.message }
         }
     }
 
@@ -412,7 +432,7 @@ struct TrackReplacementReview: View {
             defer { isChanging = false }
             do {
                 try await app.api.changeTrackReplacement(track, action: action, candidate: candidateID)
-                await load()
+                await load(force: true)
             } catch {
                 self.error = error.localizedDescription
             }
@@ -422,6 +442,7 @@ struct TrackReplacementReview: View {
 
 @MainActor
 private struct ReplacementSearch: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
     let track: TrackReplacement
     @Binding var query: String
     @Binding var results: [ReplacementHit]?
@@ -437,7 +458,8 @@ private struct ReplacementSearch: View {
     var body: some View {
         NavigationStack {
             VStack(alignment: .leading, spacing: 12) {
-                HStack {
+                let form = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading)) : AnyLayout(HStackLayout())
+                form {
                     TextField("Исполнитель или название", text: $query)
                         .submitLabel(.search)
                         .onSubmit { search() }
@@ -445,7 +467,7 @@ private struct ReplacementSearch: View {
                             results = nil
                             message = nil
                         }
-                    Button("Найти") { search() }
+                    Button(action: search) { Text("Найти").tapTarget() }
                         .disabled(query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
                 .warmCard(radius: 14, padding: 12)
@@ -480,7 +502,7 @@ private struct ReplacementSearch: View {
             .collectionScreen("Ручной поиск")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Закрыть") { dismiss() }.disabled(busy)
+                    Button { dismiss() } label: { Text("Закрыть").tapTarget() }.disabled(busy)
                 }
             }
         }
@@ -552,6 +574,19 @@ private struct ReplacementSearch: View {
 
 @MainActor
 private final class ReplacementPreviewPlayer: ObservableObject {
+    @Published private(set) var requested = false
+    private let audioID = UUID()
+    private var notifications: [NSObjectProtocol] = []
+
+    private func removeNotifications() {
+        notifications.forEach { NotificationCenter.default.removeObserver($0) }
+        notifications.removeAll()
+    }
+
+    private func failed() {
+        stop()
+        error = "Не удалось загрузить аудио. Выбери версию ещё раз."
+    }
     @Published private(set) var position = 0.0
     @Published private(set) var playing = false
     @Published private(set) var error: String?
@@ -565,15 +600,29 @@ private final class ReplacementPreviewPlayer: ObservableObject {
 
     func replace(with item: AVPlayerItem, duration: Double) {
         self.duration = max(1, duration)
-        player.pause()
+        pause()
+        seekTask?.cancel()
+        removeNotifications()
         player.replaceCurrentItem(with: item)
+        for name in [Notification.Name.AVPlayerItemDidPlayToEndTime, .AVPlayerItemFailedToPlayToEndTime] {
+            notifications.append(NotificationCenter.default.addObserver(forName: name, object: item, queue: .main) { [weak self, weak item] _ in
+                MainActor.assumeIsolated {
+                    guard let self, let item, self.player.currentItem === item else { return }
+                    if name == .AVPlayerItemDidPlayToEndTime {
+                        self.pause()
+                        self.position = self.duration
+                    } else { self.failed() }
+                }
+            })
+        }
         error = nil
         seek(to: min(position, self.duration))
     }
 
     func play() {
         guard hasItem else { return }
-        playing = true
+        requested = true
+        AudioSessionUse.acquire(audioID)
         if position >= duration - 0.15 {
             seek(to: 0)
         } else if !isSeeking {
@@ -590,13 +639,16 @@ private final class ReplacementPreviewPlayer: ObservableObject {
     }
 
     func pause() {
+        requested = false
         playing = false
         player.pause()
         timer?.cancel()
+        AudioSessionUse.release(audioID)
     }
 
     func stop() {
         pause()
+        removeNotifications()
         seekTask?.cancel()
         player.replaceCurrentItem(with: nil)
         position = 0
@@ -605,32 +657,33 @@ private final class ReplacementPreviewPlayer: ObservableObject {
     }
 
     func seek(to seconds: Double) {
-        position = seconds
-        guard hasItem else { return }
+        guard seconds.isFinite else { return }
+        position = max(0, seconds)
+        guard let item = player.currentItem else { return }
+        playing = false
         seekTask?.cancel()
         isSeeking = true
         let time = CMTime(seconds: seconds, preferredTimescale: 600)
         seekTask = Task { [weak self] in
-            guard let self else { return }
-            _ = await self.player.seek(to: time, toleranceBefore: .zero, toleranceAfter: .zero)
             guard !Task.isCancelled else { return }
+            let finished = await item.seek(to: time, toleranceBefore: .zero, toleranceAfter: .zero)
+            guard !Task.isCancelled, let self, self.player.currentItem === item else { return }
+            if !finished { self.isSeeking = false; self.pause(); return }
             self.isSeeking = false
-            if self.playing { self.player.play() }
+            if self.requested { self.player.play() }
         }
     }
 
     private func tick() {
-        if player.currentItem?.status == .failed {
-            error = "Не удалось загрузить аудио. Выбери версию ещё раз."
-            pause()
-            player.replaceCurrentItem(with: nil)
-            return
-        }
+        guard let item = player.currentItem else { return }
+        if item.status == .failed { failed(); return }
+        let active = requested && !isSeeking && item.status == .readyToPlay && player.timeControlStatus == .playing
+        if playing != active { playing = active }
         if !isSeeking {
             let time = player.currentTime().seconds
             if time.isFinite {
                 position = max(0, time)
-                if position >= duration - 0.15 { pause() }
+                if item.duration.seconds.isFinite && item.duration.seconds > 0 { duration = item.duration.seconds }
             }
         }
     }

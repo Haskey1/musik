@@ -9,6 +9,36 @@ import (
 	"github.com/torwin-job/musik/player/internal/index"
 )
 
+func TestRepeatAndFailureHTTP(t *testing.T) {
+	server := openTestServer(t)
+	request := func(path, body string) radioResponse {
+		return radioRequest(t, server, "POST", "/api/"+path, body)
+	}
+	start := request("play", `{"track_ids":[11,22,11,22]}`)
+	sid := start.SessionID
+	jumped := request("session/jump", fmt.Sprintf(`{"session_id":%q,"index":2}`, sid))
+	if jumped.Current.ID != 11 || !jumped.Current.PlaybackV2 || jumped.Current.ImpressionID == "" {
+		t.Fatalf("jump: %+v", jumped)
+	}
+	radioEvent(t, server, sid, jumped.Current, "track_start", "start-a", 0)
+	end := fmt.Sprintf(`{"session_id":%q,"type":"track_end","reason":"repeat","track_id":11,"impression_id":%q,"event_id":"repeat-a","duration_sec":180,"listened_sec":180}`, sid, jumped.Current.ImpressionID)
+	repeated := request("events", end)
+	if repeated.Next.ID != 11 || !repeated.Next.PlaybackV2 || repeated.Next.ImpressionID == jumped.Current.ImpressionID {
+		t.Fatalf("repeat: %+v", repeated)
+	}
+	if retry := request("events", end); !retry.Ignored || retry.Next.ImpressionID != repeated.Next.ImpressionID {
+		t.Fatal("repeat retry changed impression")
+	}
+	radioEvent(t, server, sid, repeated.Next, "track_start", "start-b", 0)
+	failed := radioEvent(t, server, sid, repeated.Next, "playback_error", "failed-b", 2)
+	if failed.Next.ID != 22 || failed.Ignored {
+		t.Fatalf("failure: %+v", failed)
+	}
+	if retry := radioEvent(t, server, sid, repeated.Next, "playback_error", "failed-b", 2); !retry.Ignored || retry.Next.ID != 22 {
+		t.Fatal("failure retry advanced")
+	}
+}
+
 func TestSessionStartNowAndEvents(t *testing.T) {
 	server := openTestServer(t)
 

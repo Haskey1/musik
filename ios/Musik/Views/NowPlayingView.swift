@@ -11,12 +11,15 @@ struct NowPlayingView: View {
     @EnvironmentObject var player: PlayerController
     @EnvironmentObject var offline: OfflineStore
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     @State private var pane: Pane = .queue
     @State private var showEqualizer = false
+    @Environment(\.scenePhase) private var phase
     @GestureState private var draggingLyrics = false
-    @State private var resumeLyricsAt: TimeInterval = 0
-    @State private var followedLine: LyricsLineID?
+    @State private var resumeFollow: UUID?
+    @State private var lyricFollow = LyricsFollowState()
 
     var body: some View {
         ZStack {
@@ -27,15 +30,15 @@ struct NowPlayingView: View {
                 ScrollView {
                     LazyVStack(spacing: 20) {
                         PlayerScreenLayout(viewportHeight: geo.size.height) {
-                            topBar(track) {
+                            topBar(track, stacked: geo.size.width < 375 || typeSize >= .xxLarge) {
                                 pane = .lyrics
-                                followedLine = nil
-                                withAnimation(.easeInOut(duration: 0.35)) {
+                                lyricFollow.reset()
+                                withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.35)) {
                                     scroller.scrollTo("pane", anchor: .top)
                                 }
                             } onQueue: {
                                 pane = .queue
-                                withAnimation(.easeInOut(duration: 0.35)) {
+                                withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.35)) {
                                     scroller.scrollTo("pane", anchor: .top)
                                 }
                             }
@@ -44,11 +47,11 @@ struct NowPlayingView: View {
                                 .shadow(color: .black.opacity(0.5), radius: 32, y: 18)
                                 // shrinks only while the listener has paused; the short pause
                                 // between tracks (waiting for the server) must not make it breathe
-                                .scaleEffect(coverActive ? 1 : 0.94)
-                                .animation(.spring(response: 0.4, dampingFraction: 0.8), value: coverActive)
-                                .modifier(PlayerSwipe(onDismiss: { dismiss() }))
+                                .scaleEffect(reduceMotion || coverActive ? 1 : 0.94)
+                                .animation(reduceMotion ? nil : .spring(response: 0.38, dampingFraction: 0.9), value: coverActive)
+                                .modifier(PlayerSwipe())
                             titleBlock(track)
-                            SeekBar()
+                            SeekBar(active: !showEqualizer).id(player.trackOccurrence)
                             transport
                             actions(track)
                             similarButton(track)
@@ -69,21 +72,43 @@ struct NowPlayingView: View {
                 .coordinateSpace(name: "playerScroll")
                 .simultaneousGesture(
                     DragGesture(minimumDistance: 12)
-                        .updating($draggingLyrics) { _, dragging, _ in dragging = true },
+                        .updating($draggingLyrics) { value, dragging, _ in
+                            if abs(value.translation.height) > abs(value.translation.width) { dragging = true }
+                        },
                     including: pane == .lyrics ? .all : .subviews
                 )
                 .onChange(of: draggingLyrics) { dragging in
-                    if !dragging { resumeLyricsAt = ProcessInfo.processInfo.systemUptime + 3 }
+                    if dragging {
+                        lyricFollow.following.suspend()
+                        resumeFollow = nil
+                    } else if pane == .lyrics {
+                        resumeFollow = UUID()
+                    }
+                }
+                .onChange(of: pane) { _ in
+                    resumeFollow = nil
+                    lyricFollow.reset()
+                }
+                .onChange(of: player.trackOccurrence) { _ in
+                    resumeFollow = nil
+                    lyricFollow.reset()
+                }
+                .onChange(of: phase) { scene in
+                    resumeFollow = scene == .active && pane == .lyrics && lyricFollow.following.suspended ? UUID() : nil
                 }
                 .onPreferenceChange(ActiveLyricsLine.self) { line in
-                    guard let line, pane == .lyrics, line.id.trackId == track.id,
-                          line.id != followedLine else { return }
-                    followedLine = line.id
-                    guard !draggingLyrics, ProcessInfo.processInfo.systemUptime >= resumeLyricsAt,
-                          line.frame.maxY >= geo.size.height * 0.8 || line.frame.minY < 12
-                    else { return }
-                    withAnimation(.easeInOut(duration: 0.35)) {
-                        scroller.scrollTo(line.id, anchor: .center)
+                    guard let line, pane == .lyrics, line.id.trackId == track.id else { return }
+                    lyricFollow.latest = line
+                    guard phase == .active, !draggingLyrics else { return }
+                    follow(line, in: scroller, height: geo.size.height)
+                }
+                .task(id: resumeFollow) {
+                    guard resumeFollow != nil else { return }
+                    do { try await Task.sleep(for: .seconds(3)) } catch { return }
+                    guard !Task.isCancelled, pane == .lyrics, phase == .active, !draggingLyrics else { return }
+                    lyricFollow.following.resume()
+                    if let line = lyricFollow.latest, line.id.trackId == player.current?.id {
+                        follow(line, in: scroller, height: geo.size.height, force: true)
                     }
                 }
                 }
@@ -104,13 +129,23 @@ struct NowPlayingView: View {
         .sheet(isPresented: $showEqualizer) { EqualizerView() }
     }
 
+    private func follow(_ line: ActiveLyricsLine.Measurement, in scroller: ScrollViewProxy,
+                        height: CGFloat, force: Bool = false) {
+        let outside = line.frame.maxY >= height * 0.8 || line.frame.minY < 12
+        guard lyricFollow.following.claim(line.id, needsCentering: force || outside) else { return }
+        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.32)) {
+            scroller.scrollTo(line.id, anchor: .center)
+        }
+    }
+
     /// Full size while playing, loading or waiting for the next track; smaller only when paused.
     private var coverActive: Bool { player.isPlaying || player.isBuffering || player.busy }
 
     // MARK: Parts
 
-    private func topBar(_ track: Track, onLyrics: @escaping () -> Void, onQueue: @escaping () -> Void) -> some View {
-        HStack {
+    @ViewBuilder
+    private func topBar(_ track: Track, stacked: Bool, onLyrics: @escaping () -> Void, onQueue: @escaping () -> Void) -> some View {
+        let controls = HStack {
             Button { dismiss() } label: {
                 Image(systemName: "chevron.down").font(.title3.weight(.semibold))
                     .frame(width: 44, height: 44)
@@ -164,27 +199,35 @@ struct NowPlayingView: View {
             }
         }
         .padding(.horizontal, 12)
-        // the title sits in the middle of the screen whatever the buttons on the sides are
-        .overlay(alignment: .center) {
-            VStack(spacing: 2) {
-                Text((player.listName ?? (player.fixed ? "Плейлист" : "Моё радио")).uppercased())
-                    .font(.caption.weight(.bold))
-                    .tracking(4)
-                    .lineLimit(1)
-                if player.offlineMode {
-                    Label("офлайн · с телефона", systemImage: "wifi.slash")
-                        .font(.caption2)
-                        .foregroundStyle(Color.white)
-                } else {
-                    Text(Labels.maturity(player.maturity))
-                        .font(.caption2)
-                        .foregroundStyle(Color.white.opacity(0.8))
-                        .lineLimit(1)
-                }
+        if stacked {
+            VStack(spacing: 8) {
+                controls
+                playerHeading(stacked: true)
+                    .padding(.horizontal, 16)
             }
-            .padding(.horizontal, 110)
-            .allowsHitTesting(false)
+        } else {
+            controls.overlay {
+                playerHeading(stacked: false).padding(.horizontal, 110).allowsHitTesting(false)
+            }
         }
+    }
+
+    private func playerHeading(stacked: Bool) -> some View {
+        VStack(spacing: 2) {
+            Text((player.listName ?? (player.fixed ? "Плейлист" : "Моё радио")).uppercased())
+                .font(.caption.weight(.bold))
+                .tracking(stacked ? 1 : 4)
+                .lineLimit(stacked ? nil : 1)
+            if player.offlineMode {
+                Label("офлайн · с телефона", systemImage: "wifi.slash")
+                    .font(.caption2)
+            } else {
+                Text(Labels.maturity(player.maturity))
+                    .font(.caption2)
+                    .foregroundStyle(Color.white.opacity(0.8))
+            }
+        }
+        .multilineTextAlignment(.center)
     }
 
     private func titleBlock(_ track: Track) -> some View {
@@ -203,19 +246,24 @@ struct NowPlayingView: View {
                 }
                 .task { await ArtistPhotos.shared.refresh(app.api) }
                 VStack(alignment: .leading, spacing: 3) {
-                    MarqueeText(text: track.displayTitle, font: .display(20))
-                    HStack(spacing: 5) {
+                    if typeSize >= .xxLarge || reduceMotion {
+                        Text(track.displayTitle).musikDisplay(20).fixedSize(horizontal: false, vertical: true)
+                    } else {
+                        MarqueeText(text: track.displayTitle, font: .display(20))
+                    }
+                    let metadataLayout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0)) : AnyLayout(HStackLayout(spacing: 5))
+                    metadataLayout {
                         if let artist = track.artist.nonEmpty {
                             Button { app.pendingRoute = .artist(artist) } label: {
-                                Text(artist)
+                                Text(artist).frame(minHeight: 44).contentShape(Rectangle())
                             }
                         }
-                        if track.artist.nonEmpty != nil, track.album.nonEmpty != nil {
+                        if !typeSize.isAccessibilitySize, track.artist.nonEmpty != nil, track.album.nonEmpty != nil {
                             Text("·")
                         }
                         if let album = track.album.nonEmpty {
                             Button { app.pendingRoute = .album(artist: track.artist, album: album) } label: {
-                                Text(album)
+                                Text(album).frame(minHeight: 44).contentShape(Rectangle())
                             }
                         }
                     }
@@ -252,16 +300,14 @@ struct NowPlayingView: View {
             .disabled(player.busy)
             .accessibilityLabel(player.disliked ? "Снять дизлайк" : "Дизлайк и пропустить")
             Button {
-                Haptics.tap()
-                player.back()
+                player.userNavigate(previous: true)
             } label: {
                 Image(systemName: "backward.end.fill").font(.title2)
                     .frame(width: 44, height: 44)
             }
             .accessibilityLabel("Предыдущий трек")
             Button {
-                Haptics.press()
-                player.togglePlay()
+                player.userTogglePlayback()
             } label: {
                 ZStack {
                     Circle()
@@ -279,8 +325,7 @@ struct NowPlayingView: View {
             }
             .accessibilityLabel(player.isPlaying ? "Пауза" : "Воспроизвести")
             Button {
-                Haptics.tap()
-                player.skip()
+                player.userNavigate(previous: false)
             } label: {
                 Image(systemName: "forward.end.fill").font(.title2)
                     .frame(width: 44, height: 44)
@@ -302,7 +347,6 @@ struct NowPlayingView: View {
     private func actions(_ track: Track) -> some View {
         HStack {
             Button {
-                Haptics.tap()
                 player.toggleRepeat()
             } label: {
                 Image(systemName: player.repeatTrack ? "repeat.1" : "repeat")
@@ -398,7 +442,8 @@ struct NowPlayingView: View {
                 ForEach(playlist.indices, id: \.self) { i in
                     let t = playlist[i]
                     TrackRow(track: t) {
-                        player.jump(trackId: t.id, index: player.offlineMode ? i : (t.position ?? i))
+                        guard let index = player.offlineMode ? i : t.position else { return }
+                        player.jump(trackId: t.id, index: index)
                     }
                 }
             } else {
@@ -463,47 +508,57 @@ private struct QueueRow: View {
 /// The seek bar: redraws with the clock without touching the rest of the screen.
 /// A tap anywhere on the line jumps there; dragging scrubs, the seek happens on release.
 private struct SeekBar: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var phase
     @EnvironmentObject var player: PlayerController
     @EnvironmentObject var clock: PlaybackClock
-    @State private var scrubbing = false
-    @State private var scrub: Double = 0
+    @State private var draft: ScrubDraft?
+    let active: Bool
 
     var body: some View {
-        let total = max(clock.duration, 1)
-        let value = scrubbing ? scrub : min(clock.position, total)
+        let moving = PlayerMotionActivity.canTick(visible: active, foreground: phase == .active,
+                                                  paused: reduceMotion || !clock.isAdvancing || draft != nil)
+        let occurrence = player.trackOccurrence
         VStack(spacing: 4) {
             GeometryReader { geo in
                 let width = max(geo.size.width, 1)
-                let x = CGFloat(value / total) * width
-                ZStack(alignment: .leading) {
-                    Capsule().fill(Color.white.opacity(0.25)).frame(height: scrubbing ? 8 : 5)
-                    Capsule().fill(Theme.accentBright).frame(width: max(x, 0), height: scrubbing ? 8 : 5)
-                    Circle()
-                        .fill(Color(hex: 0xFFF4EC))
-                        .frame(width: scrubbing ? 22 : 14, height: scrubbing ? 22 : 14)
-                        .shadow(color: .black.opacity(0.3), radius: 3)
-                        .offset(x: min(max(x - (scrubbing ? 11 : 7), -4), width - 10))
+                let dragging = draft != nil
+                let thickness: CGFloat = dragging ? 8 : 5
+                let knob: CGFloat = dragging ? 22 : 14
+                let motion: Animation? = reduceMotion ? nil : .easeOut(duration: 0.13)
+                TimelineView(.animation(minimumInterval: 1.0 / 60, paused: !moving)) { _ in
+                    let fraction = draft?.fraction ?? (clock.duration > 0
+                        ? clock.displayPosition(interpolate: moving) / clock.duration : 0)
+                    let x = width * CGFloat(fraction)
+                    ZStack(alignment: .leading) {
+                        Capsule().fill(Color.white.opacity(0.25)).frame(height: thickness)
+                        Capsule().fill(Theme.accentBright).frame(width: x, height: thickness)
+                        Circle()
+                            .fill(Color(hex: 0xFFF4EC))
+                            .frame(width: knob, height: knob)
+                            .shadow(color: .black.opacity(0.3), radius: 3)
+                            .animation(motion, value: dragging)
+                            .offset(x: min(max(x - knob / 2, 0), max(0, width - knob)))
+                    }
+                    .frame(maxHeight: .infinity)
                 }
-                .frame(maxHeight: .infinity)
-                .contentShape(Rectangle())
-                .gesture(
-                    DragGesture(minimumDistance: 0)
-                        .onChanged { g in
-                            scrub = Double(min(max(g.location.x / width, 0), 1)) * total
-                            if !scrubbing { withAnimation(.easeOut(duration: 0.15)) { scrubbing = true } }
-                        }
-                        .onEnded { g in
-                            let target = Double(min(max(g.location.x / width, 0), 1)) * total
-                            scrub = target
-                            player.seek(to: target)
-                            withAnimation(.easeOut(duration: 0.2)) { scrubbing = false }
-                        }
-                )
+                .overlay {
+                    PlayerPanSurface(onLocationTap: { point in commit(point, width: width, occurrence: occurrence) },
+                                     canPan: { active && phase == .active && !player.busy && clock.duration > 0 },
+                                     onMotion: { _, point in
+                        guard occurrence == player.trackOccurrence, !player.busy else { draft = nil; return }
+                        draft = ScrubDraft(occurrence: occurrence, fraction: ScrubDraft.fraction(point: point, width: width))
+                    }, onEnd: { travel, _, point in
+                        defer { draft = nil }
+                        guard travel != nil, draft?.occurrence == occurrence else { return }
+                        commit(point, width: width, occurrence: occurrence)
+                    })
+                    .accessibilityHidden(true)
+                }
             }
-            .frame(height: 28)
-            .animation(.easeOut(duration: 0.15), value: scrubbing)
+            .frame(height: 44)
             HStack {
-                Text(formatTime(scrubbing ? scrub : clock.position))
+                Text(formatTime(draft?.target(occurrence: occurrence, duration: clock.duration) ?? clock.position))
                 Spacer()
                 Text(formatTime(clock.duration))
             }
@@ -511,6 +566,26 @@ private struct SeekBar: View {
             .foregroundStyle(Color.white.opacity(0.7))
         }
         .padding(.horizontal, 24)
+        .onChange(of: phase) { if $0 != .active { draft = nil } }
+        .onChange(of: active) { if !$0 { draft = nil } }
+    }
+
+    private func commit(_ point: CGFloat, width: CGFloat, occurrence: Int) {
+        guard active, phase == .active else { return }
+        let position = ScrubDraft(occurrence: occurrence, fraction: ScrubDraft.fraction(point: point, width: width))
+        if let target = position.target(occurrence: player.trackOccurrence, duration: clock.duration) {
+            player.userSeek(to: target)
+        }
+    }
+}
+
+private final class LyricsFollowState {
+    var following = LyricsFollowing<LyricsLineID>()
+    var latest: ActiveLyricsLine.Measurement?
+
+    func reset() {
+        following.resume()
+        latest = nil
     }
 }
 
@@ -536,6 +611,7 @@ private struct ActiveLyricsLine: PreferenceKey {
 
 /// Plain or time-synced (LRC) lyrics; the synced line under the playhead is highlighted.
 struct LyricsView: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @EnvironmentObject var app: AppState
     @EnvironmentObject var player: PlayerController
     @EnvironmentObject var clock: PlaybackClock
@@ -544,10 +620,16 @@ struct LyricsView: View {
     @State private var lyrics: Lyrics?
     @State private var lines: [(time: Double, text: String)] = []
     @State private var loading = true
+    @State private var lyricsIssue: LoadIssue?
+    @State private var lyricsTrack: Int?
+    @State private var retry = 0
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            if loading {
+            if lyricsTrack == trackId, let lyricsIssue {
+                Button(lyricsIssue.message + " · Повторить") { retry += 1 }
+            }
+            if loading || lyricsTrack != trackId {
                 ProgressView().frame(maxWidth: .infinity)
             } else if !lines.isEmpty {
                 let active = activeIndex
@@ -557,9 +639,11 @@ struct LyricsView: View {
                         .font(.title3.weight(.semibold))
                         .foregroundStyle(.white)
                         .opacity(i == active ? 1 : 0.62)
-                        .scaleEffect(i == active ? 1.025 : 1, anchor: .leading)
-                        .animation(.easeInOut(duration: 0.25), value: i == active)
-                        .onTapGesture { player.seek(to: line.time) }
+                        .scaleEffect(!reduceMotion && i == active ? 1.025 : 1, anchor: .leading)
+                        .animation(reduceMotion ? nil : .easeInOut(duration: 0.25), value: i == active)
+                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                        .contentShape(Rectangle())
+                        .onTapGesture { if player.current?.id == trackId { player.userSeek(to: line.time) } }
                         .background {
                             if i == active {
                                 GeometryReader { geo in
@@ -573,13 +657,13 @@ struct LyricsView: View {
                 }
             } else if let plain = lyrics?.plainLyrics.nonEmpty {
                 Text(plain).font(.body).foregroundStyle(Color.primary.opacity(0.9))
-            } else {
+            } else if lyricsIssue == nil {
                 EmptyHint(text: lyrics?.status == "instrumental" ? "Инструментал" : "Текста нет")
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, 24)
-        .task(id: trackId) { await load() }
+        .task(id: [trackId, retry]) { await load() }
     }
 
     private var activeIndex: Int? {
@@ -587,12 +671,22 @@ struct LyricsView: View {
     }
 
     private func load() async {
-        loading = true
-        let result = try? await app.api.lyrics(trackId: trackId)
-        guard !Task.isCancelled else { return }
-        lyrics = result
-        lines = Self.parseLRC(lyrics?.syncedLyrics ?? "")
+        let id = trackId
+        if lyricsTrack != id {
+            lyricsTrack = id
+            lyrics = nil
+            lines = []
+            lyricsIssue = nil
+        }
+        loading = lyrics == nil
+        let result = await loadResult { try await app.api.lyrics(trackId: id) }
+        guard !Task.isCancelled, lyricsTrack == id else { return }
         loading = false
+        lyricsIssue = result.loadIssue
+        if let value = try? result.get() {
+            lyrics = value
+            lines = Self.parseLRC(value.syncedLyrics ?? "")
+        }
     }
 
     static func parseLRC(_ text: String) -> [(time: Double, text: String)] {
@@ -630,21 +724,27 @@ private struct TrackInfoLine: View {
         var genres: [String]?
     }
 
-    private static var cache: [Int: String] = [:]
+    private struct Key: Hashable { let base: String; let track: Int }
+    private static var cache: [Key: String] = [:]
 
     var body: some View {
+        let key = Key(base: app.settings.baseURL, track: trackId)
         // a blank line keeps the layout from jumping while the text loads
         Text(text.isEmpty ? " " : text)
             .font(.caption)
-            .foregroundStyle(Color.white.opacity(0.45))
-            .lineLimit(1)
+            .foregroundStyle(Theme.cream)
+            .multilineTextAlignment(.center)
             .padding(.horizontal, 8)
-            .task(id: trackId) {
-                if let hit = Self.cache[trackId] { text = hit; return }
+            .padding(.vertical, 3)
+            .background(Theme.surfaceHigh, in: RoundedRectangle(cornerRadius: 8))
+            .opacity(text.isEmpty ? 0 : 1)
+            .task(id: key) {
+                if let hit = Self.cache[key] { text = hit; return }
                 text = ""
                 guard let detail = try? await app.api.get("/api/tracks/\(trackId)", as: Detail.self) else { return }
+                guard !Task.isCancelled else { return }
                 let line = Self.describe(detail.passport)
-                Self.cache[trackId] = line
+                Self.cache[key] = line
                 text = line
             }
     }
@@ -657,11 +757,11 @@ private struct TrackInfoLine: View {
         if let format = p.format, !format.isEmpty {
             let lossless = ["FLAC", "WAV", "ALAC", "AIFF", "APE", "WV"].contains(format.uppercased())
             if lossless {
-                parts.append(format + (p.sampleRate.map { " · " + khz($0) } ?? ""))
+                parts.append("Оригинал: " + format + (p.sampleRate.map { " · " + khz($0) } ?? ""))
             } else if let bitrate = p.bitrate, bitrate > 0 {
                 parts.append("\(format) · \(Int((Double(bitrate) / 1000).rounded())) кбит/с")
             } else {
-                parts.append(format)
+                parts.append("Оригинал: " + format)
             }
         }
         return parts.joined(separator: " · ")
@@ -678,36 +778,60 @@ private struct TrackInfoLine: View {
 private struct LikeChip: View {
     @EnvironmentObject var app: AppState
     @EnvironmentObject var player: PlayerController
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var phase
+    @State private var pending: PendingHeart?
+    @State private var pulse: UUID?
     @State private var beat = false
 
     var body: some View {
-        // read from AppState so an unlike (no player update follows it) redraws the heart
-        let liked = player.current.map { app.favoriteTracks.contains($0.id) } ?? false
-        Button {
-            if liked { Haptics.tap() } else { pulse() }
-            player.like()
-        } label: {
+        let occurrence = player.trackOccurrence
+        let confirmed = player.current.map { app.favoriteTracks.contains($0.id) } ?? false
+        let liked = pending?.occurrence == occurrence ? pending?.requested ?? confirmed : confirmed
+        Button { toggle(confirmed: confirmed, occurrence: occurrence) } label: {
             Image(systemName: liked ? "heart.fill" : "heart")
                 .foregroundStyle(liked ? Theme.love : Color.white)
-                .scaleEffect(beat ? 1.45 : 1)
-                .shadow(color: Theme.love.opacity(beat ? 0.8 : 0), radius: 8)
+                .scaleEffect(beat && !reduceMotion ? 1.16 : 1)
                 .frame(width: 44, height: 44)
                 .contentShape(Rectangle())
-                .animation(.easeInOut(duration: 0.2), value: liked)
+                .animation(reduceMotion ? nil : .easeInOut(duration: 0.16), value: liked)
         }
         .buttonStyle(.plain)
         .accessibilityLabel(liked ? "Убрать из любимых" : "В любимые")
+        .task(id: pulse) {
+            guard pulse != nil, !reduceMotion else { return }
+            withAnimation(.spring(response: 0.22, dampingFraction: 0.76)) { beat = true }
+            do { try await Task.sleep(for: .milliseconds(125)) } catch { return }
+            guard !Task.isCancelled else { return }
+            withAnimation(.spring(response: 0.23, dampingFraction: 0.88)) { beat = false }
+        }
+        .onChange(of: occurrence) { _ in reset() }
+        .onChange(of: phase) { if $0 != .active { reset() } }
+        .onChange(of: reduceMotion) { _ in pulse = nil; beat = false }
+        .onDisappear { reset() }
     }
 
-    /// Two quick beats, like a heart.
-    private func pulse() {
-        Haptics.heartbeat()
-        let up = Animation.spring(response: 0.18, dampingFraction: 0.45)
-        let down = Animation.spring(response: 0.28, dampingFraction: 0.6)
-        withAnimation(up) { beat = true }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.16) { withAnimation(down) { beat = false } }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.36) { withAnimation(up) { beat = true } }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.52) { withAnimation(down) { beat = false } }
+    private func toggle(confirmed: Bool, occurrence: Int) {
+        guard pending == nil, player.current != nil else { return }
+        let request = PendingHeart(occurrence: occurrence, requested: !confirmed)
+        pending = request
+        guard player.like(onResult: { result in
+            guard request.matches(pending, occurrence: player.trackOccurrence) else { return }
+            pending = nil
+            if result != request.requested { pulse = nil; beat = false }
+            if result == true && request.requested { Haptics.liked() }
+            if result == false && !request.requested { Haptics.tap() }
+        }) else {
+            pending = nil
+            return
+        }
+        if request.requested && !reduceMotion { pulse = request.token }
+    }
+
+    private func reset() {
+        pending = nil
+        pulse = nil
+        beat = false
     }
 }
 
@@ -723,6 +847,7 @@ struct GlassChipStyle: ButtonStyle {
             .background(active ? Theme.accent.opacity(0.42) : Color.black.opacity(0.24), in: Capsule())
             .overlay(Capsule().stroke(active ? Theme.accentBright.opacity(0.72) : Color.white.opacity(0.16)))
             .foregroundStyle(active ? Theme.accentBright : Color.white)
+            .tapTarget()
             .opacity(configuration.isPressed ? 0.7 : 1)
     }
 }

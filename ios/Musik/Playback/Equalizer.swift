@@ -83,21 +83,27 @@ final class Equalizer: ObservableObject {
     /// Adds the processing tap to a player item. The audio track of a stream is known
     /// only after the asset loads, so this finishes asynchronously; the tap is always
     /// there and simply passes audio through while the equalizer is off.
-    nonisolated static func attach(to item: AVPlayerItem, meter: PlaybackAudioMeter) {
-        let asset = item.asset
-        Task {
-            guard let track = try? await asset.loadTracks(withMediaType: .audio).first,
-                  let tap = makeTap(meter: meter) else { return }
-            let params = AVMutableAudioMixInputParameters(track: track)
-            params.audioTapProcessor = tap
-            let mix = AVMutableAudioMix()
-            mix.inputParameters = [params]
-            await MainActor.run { item.audioMix = mix }
+    static func attach(to item: AVPlayerItem, meter: PlaybackAudioMeter) async {
+        _ = shared
+        guard let track = try? await item.asset.loadTracks(withMediaType: .audio).first,
+              !Task.isCancelled else { return }
+        let descriptions = try? await track.load(.formatDescriptions)
+        let rate = descriptions?.first.flatMap { CMAudioFormatDescriptionGetStreamBasicDescription($0)?.pointee.mSampleRate }
+        var initial: FilterMailbox?
+        if let rate, (8_000...384_000).contains(rate) {
+            initial = await EQState.shared.prepared(rate: rate)
         }
+        guard !Task.isCancelled, let tap = makeTap(meter: meter, initial: initial) else { return }
+        let params = AVMutableAudioMixInputParameters(track: track)
+        params.audioTapProcessor = tap
+        let mix = AVMutableAudioMix()
+        mix.inputParameters = [params]
+        item.audioMix = mix
     }
 
-    nonisolated private static func makeTap(meter: PlaybackAudioMeter) -> MTAudioProcessingTap? {
+    nonisolated private static func makeTap(meter: PlaybackAudioMeter, initial: FilterMailbox?) -> MTAudioProcessingTap? {
         let context = TapContext(meter: meter)
+        context.initial = initial
         var callbacks = MTAudioProcessingTapCallbacks(
             version: Int32(kMTAudioProcessingTapCallbacksVersion_0),
             clientInfo: UnsafeMutableRawPointer(Unmanaged.passRetained(context).toOpaque()),
@@ -139,28 +145,93 @@ final class Equalizer: ObservableObject {
 
 // MARK: - Shared state read by the audio thread
 
-/// Gains as the audio thread sees them, behind a lock; `version` tells taps to rebuild
-/// their filters.
+/// Build filters on the control queue or during tap preparation, never in tapProcess.
 final class EQState: @unchecked Sendable {
     static let shared = EQState()
-
-    private var lock = os_unfair_lock()
-    private var enabled = false
-    private var gains: [Double] = Array(repeating: 0, count: Equalizer.bands.count)
-    private var version = 0
+    private let queue = DispatchQueue(label: "musik.eq.control", qos: .userInitiated)
+    private let taps = NSHashTable<FilterMailbox>.weakObjects()
+    private var gains = Array(repeating: 0.0, count: Equalizer.bands.count)
 
     func update(enabled: Bool, gains: [Double]) {
+        let values = Equalizer.bands.indices.map { i -> Double in
+            guard enabled, gains.indices.contains(i), gains[i].isFinite else { return 0 }
+            return min(12, max(-12, gains[i]))
+        }
+        queue.async {
+            self.gains = values
+            for tap in self.taps.allObjects { tap.offer(values) }
+        }
+    }
+
+    func prepared(rate: Double) async -> FilterMailbox {
+        await withCheckedContinuation { continuation in
+            let mailbox = FilterMailbox(rate: rate)
+            register(mailbox)
+            queue.async { continuation.resume(returning: mailbox) }
+        }
+    }
+
+    func register(_ mailbox: FilterMailbox) {
+        queue.async {
+            self.taps.add(mailbox)
+            mailbox.offer(self.gains)
+        }
+    }
+}
+
+final class FilterBank {
+    let setup: vDSP_biquad_Setup?
+    let gain: Float
+    private let delays: UnsafeMutablePointer<Float>
+    private let width = 2 * Equalizer.bands.count + 2
+
+    init(_ gains: [Double], rate: Double) {
+        delays = .allocate(capacity: 2 * width)
+        delays.initialize(repeating: 0, count: 2 * width)
+        let coefficients = Biquad.cascade(gains, rate: rate)
+        let enabled = gains.contains { abs($0) >= 0.25 }
+        setup = enabled ? vDSP_biquad_CreateSetup(coefficients, vDSP_Length(Equalizer.bands.count)) : nil
+        gain = setup == nil ? 1 : Float(pow(10, -Biquad.headroom(coefficients, rate: rate) / 20))
+    }
+
+    deinit {
+        if let setup { vDSP_biquad_DestroySetup(setup) }
+        delays.deallocate()
+    }
+
+    func render(_ samples: UnsafeMutablePointer<Float>, count: Int, channel: Int) {
+        guard let setup else { return }
+        var scale = gain
+        vDSP_vsmul(samples, 1, &scale, samples, 1, vDSP_Length(count))
+        vDSP_biquad(setup, delays + channel * width, samples, 1, samples, 1, vDSP_Length(count))
+    }
+}
+
+/// The producer reclaims retired setups. The render thread only exchanges references.
+final class FilterMailbox: @unchecked Sendable {
+    let rate: Double
+    private var lock = os_unfair_lock()
+    private var pending: FilterBank?
+    private var retired: FilterBank?
+
+    init(rate: Double) { self.rate = rate }
+
+    func offer(_ gains: [Double]) {
+        let next = FilterBank(gains, rate: rate)
         os_unfair_lock_lock(&lock)
-        self.enabled = enabled
-        self.gains = gains
-        version += 1
+        retired = nil
+        pending = next
         os_unfair_lock_unlock(&lock)
     }
 
-    func snapshot() -> (enabled: Bool, gains: [Double], version: Int) {
-        os_unfair_lock_lock(&lock)
+    func take(replacing old: inout FilterBank?) -> FilterBank? {
+        guard os_unfair_lock_trylock(&lock) else { return nil }
         defer { os_unfair_lock_unlock(&lock) }
-        return (enabled, gains, version)
+        guard let next = pending else { return nil }
+        retired = old
+        old = nil
+        pending = nil
+        return next
     }
 }
 
@@ -224,11 +295,13 @@ final class TapContext {
     var sampleRate: Double = 44_100
     var channels = 2
     var supported = false
-    var version = -1
-    var active = false
-    var setup: vDSP_biquad_Setup?
-    var delays: [[Float]] = []
-    var preamp: Float = 1
+    var initial: FilterMailbox?
+    private var mailbox: FilterMailbox?
+    private var bank: FilterBank?
+    private var previous: FilterBank?
+    private var ramp = 1
+    private var remaining = 0
+    private let scratch = UnsafeMutablePointer<Float>.allocate(capacity: 1024)
     var sampleStride = 0
     private var bassCoefficient: Float = 0
     private var leftBass: Float = 0
@@ -236,6 +309,7 @@ final class TapContext {
 
     init(meter: PlaybackAudioMeter) {
         self.meter = meter
+        scratch.initialize(repeating: 0, count: 1024)
     }
 
     func resetMeter() {
@@ -245,45 +319,77 @@ final class TapContext {
         bassCoefficient = Float(1 - exp(-2 * .pi * 145 * 4 / sampleRate))
     }
 
-    deinit {
-        if let setup { vDSP_biquad_DestroySetup(setup) }
-    }
+    deinit { scratch.deallocate() }
 
-    func rebuildIfNeeded() {
-        let state = EQState.shared.snapshot()
-        guard state.version != version else { return }
-        version = state.version
-        active = state.enabled && state.gains.contains { abs($0) >= 0.25 }
-        if let setup { vDSP_biquad_DestroySetup(setup) }
-        setup = nil
-        guard active else { return }
-        var coefficients: [Double] = []
-        for (i, freq) in Equalizer.bands.enumerated() {
-            let f = min(freq, sampleRate * 0.45)
-            let kind: Biquad.Kind = i == 0 ? .lowShelf : (i == Equalizer.bands.count - 1 ? .highShelf : .peak)
-            coefficients += Biquad.coefficients(kind, frequency: f, gainDB: state.gains[i],
-                                                q: 1.0, sampleRate: sampleRate)
+    func prepare(_ format: AudioStreamBasicDescription) {
+        sampleRate = format.mSampleRate
+        channels = Int(format.mChannelsPerFrame)
+        let planar = format.mFormatFlags & kAudioFormatFlagIsNonInterleaved != 0
+        let stride = planar ? 1 : channels
+        supported = format.mFormatID == kAudioFormatLinearPCM
+            && format.mFormatFlags & kAudioFormatFlagIsFloat != 0
+            && format.mFormatFlags & kAudioFormatFlagIsBigEndian == 0
+            && format.mBitsPerChannel == 32 && (1...2).contains(channels)
+            && Int(format.mBytesPerFrame) == stride * MemoryLayout<Float>.size
+            && (8_000...384_000).contains(sampleRate)
+        sampleStride = supported ? stride : 0
+        bank = nil
+        previous = nil
+        mailbox = nil
+        guard supported else { return }
+        resetMeter()
+        ramp = max(1, Int(sampleRate * 0.015))
+        remaining = 0
+        if let initial, initial.rate == sampleRate {
+            mailbox = initial
+            bank = initial.take(replacing: &previous)
+        } else {
+            let slot = FilterMailbox(rate: sampleRate)
+            mailbox = slot
+            EQState.shared.register(slot)
         }
-        setup = vDSP_biquad_CreateSetup(coefficients, vDSP_Length(Equalizer.bands.count))
-        delays = Array(repeating: Array(repeating: 0, count: 2 * Equalizer.bands.count + 2), count: channels)
-        // leave headroom for boosts so loud tracks do not clip
-        let boost = max(state.gains.max() ?? 0, 0)
-        preamp = Float(pow(10, -boost / 20))
+        initial = nil
     }
 
     func process(_ list: UnsafeMutablePointer<AudioBufferList>, frames: Int) {
-        guard supported else { return }
-        rebuildIfNeeded()
-        guard active, let setup else { return }
+        guard supported, frames > 0 else { return }
         let buffers = UnsafeMutableAudioBufferListPointer(list)
-        for (ch, buffer) in buffers.enumerated() where ch < delays.count {
-            guard let data = buffer.mData?.assumingMemoryBound(to: Float.self) else { continue }
-            let n = vDSP_Length(min(frames, Int(buffer.mDataByteSize) / MemoryLayout<Float>.size))
-            var gain = preamp
-            vDSP_vsmul(data, 1, &gain, data, 1, n)
-            delays[ch].withUnsafeMutableBufferPointer { delay in
-                vDSP_biquad(setup, delay.baseAddress!, data, 1, data, 1, n)
+        guard buffers.count == (sampleStride > 1 ? 1 : channels) else { return }
+        for i in 0..<buffers.count {
+            let buffer = buffers[i]
+            guard buffer.mData != nil, Int(buffer.mNumberChannels) == sampleStride,
+                  frames <= Int(buffer.mDataByteSize) / (4 * sampleStride) else { return }
+        }
+        if remaining == 0, let next = mailbox?.take(replacing: &previous) {
+            previous = bank
+            bank = next
+            remaining = ramp
+        }
+        guard let bank, bank.setup != nil || remaining > 0 else { return }
+        var offset = 0
+        while offset < frames {
+            let count = min(512, frames - offset)
+            for channel in 0..<channels {
+                let buffer = buffers[sampleStride == 1 ? channel : 0]
+                let data = buffer.mData!.assumingMemoryBound(to: Float.self)
+                let start = offset * sampleStride + (sampleStride == 1 ? 0 : channel)
+                let old = scratch + 512
+                for i in 0..<count {
+                    scratch[i] = data[start + i * sampleStride]
+                    if remaining > 0 { old[i] = scratch[i] }
+                }
+                bank.render(scratch, count: count, channel: channel)
+                if remaining > 0 { previous?.render(old, count: count, channel: channel) }
+                for i in 0..<count {
+                    var value = scratch[i]
+                    if i < remaining {
+                        value += (old[i] - value) * Float(remaining - i) / Float(ramp)
+                    }
+                    data[start + i * sampleStride] = value.isFinite ? value : 0
+                }
             }
+            remaining = max(0, remaining - count)
+            offset += count
         }
     }
 
@@ -292,7 +398,7 @@ final class TapContext {
         let now = CACurrentMediaTime()
         guard meter.isRequested(at: now) else { return }
         let buffers = UnsafeMutableAudioBufferListPointer(list)
-        guard !buffers.isEmpty else { return }
+        guard buffers.count == (sampleStride > 1 ? 1 : channels) else { return }
         let interleaved = sampleStride > 1
         let channelCount = min(2, interleaved ? sampleStride : buffers.count)
         var energy: Float = 0
@@ -300,7 +406,8 @@ final class TapContext {
         var count = 0
         for channel in 0..<channelCount {
             let buffer = buffers[interleaved ? 0 : channel]
-            guard let samples = buffer.mData?.assumingMemoryBound(to: Float.self) else { continue }
+            guard Int(buffer.mNumberChannels) == sampleStride,
+                  let samples = buffer.mData?.assumingMemoryBound(to: Float.self) else { continue }
             let frameCount = min(frames, Int(buffer.mDataByteSize) / (MemoryLayout<Float>.size * sampleStride))
             let offset = interleaved ? channel : 0
             var low = channel == 0 ? leftBass : rightBass
@@ -331,24 +438,14 @@ private let tapFinalize: MTAudioProcessingTapFinalizeCallback = { tap in
 
 private let tapPrepare: MTAudioProcessingTapPrepareCallback = { tap, _, format in
     let ctx = Unmanaged<TapContext>.fromOpaque(MTAudioProcessingTapGetStorage(tap)).takeUnretainedValue()
-    let f = format.pointee
-    ctx.sampleRate = f.mSampleRate
-    ctx.channels = Int(f.mChannelsPerFrame)
-    let floatPCM = f.mFormatID == kAudioFormatLinearPCM
-        && f.mFormatFlags & kAudioFormatFlagIsFloat != 0
-        && f.mBitsPerChannel == 32
-    let planar = f.mFormatFlags & kAudioFormatFlagIsNonInterleaved != 0
-    ctx.supported = floatPCM && planar
-    ctx.sampleStride = floatPCM ? Int(f.mBytesPerFrame) / MemoryLayout<Float>.size : 0
-    ctx.resetMeter()
-    ctx.version = -1
+    ctx.prepare(format.pointee)
 }
 
 private let tapUnprepare: MTAudioProcessingTapUnprepareCallback = { _ in }
 
 private let tapProcess: MTAudioProcessingTapProcessCallback = { tap, frames, _, bufferList, framesOut, flagsOut in
     let status = MTAudioProcessingTapGetSourceAudio(tap, frames, bufferList, flagsOut, nil, framesOut)
-    guard status == noErr else { return }
+    guard status == noErr else { framesOut.pointee = 0; return }
     let ctx = Unmanaged<TapContext>.fromOpaque(MTAudioProcessingTapGetStorage(tap)).takeUnretainedValue()
     let count = Int(framesOut.pointee)
     ctx.process(bufferList, frames: count)
@@ -394,12 +491,42 @@ enum Biquad {
         return [b0 / a0, b1 / a0, b2 / a0, a1 / a0, a2 / a0]
     }
 
+    static func cascade(_ gains: [Double], rate: Double) -> [Double] {
+        Equalizer.bands.enumerated().flatMap { i, frequency in
+            let kind: Kind = i == 0 ? .lowShelf : (i == Equalizer.bands.count - 1 ? .highShelf : .peak)
+            return coefficients(kind, frequency: min(frequency, rate * 0.45), gainDB: gains[i],
+                                q: 1, sampleRate: rate)
+        }
+    }
+
+    // Log spacing resolves bass peaks. Linear spacing covers the upper shelf and Nyquist.
+    static func headroom(_ c: [Double], rate: Double) -> Double {
+        var peak = 1.0
+        for i in 0...512 {
+            let x = Double(i) / 512
+            for w in [Double.pi * x, Double.pi * pow(20 / rate, 1 - x)] {
+                let a = cos(w), b = sin(w)
+                func power(_ p: Double, _ q: Double, _ r: Double) -> Double {
+                    let real = (p + r) * a + q
+                    let imag = (p - r) * b
+                    return real * real + imag * imag
+                }
+                var product = 1.0
+                for j in stride(from: 0, to: c.count, by: 5) {
+                    product *= power(c[j], c[j+1], c[j+2]) / power(1, c[j+3], c[j+4])
+                }
+                peak = max(peak, product)
+            }
+        }
+        return peak > 1.00001 ? 10 * log10(peak) + 0.05 : 0
+    }
+
     /// Gain in dB of the whole cascade at `frequency` — for drawing the curve.
     static func response(gains: [Double], at frequency: Double, sampleRate: Double = 44_100) -> Double {
         var total = 0.0
         for (i, f0) in Equalizer.bands.enumerated() {
             let kind: Kind = i == 0 ? .lowShelf : (i == Equalizer.bands.count - 1 ? .highShelf : .peak)
-            let c = coefficients(kind, frequency: f0, gainDB: gains[i], q: 1, sampleRate: sampleRate)
+            let c = coefficients(kind, frequency: min(f0, sampleRate * 0.45), gainDB: gains[i], q: 1, sampleRate: sampleRate)
             let w = 2 * Double.pi * frequency / sampleRate
             // |H(e^jw)|² from the numerator and denominator polynomials
             func mag2(_ p0: Double, _ p1: Double, _ p2: Double) -> Double {

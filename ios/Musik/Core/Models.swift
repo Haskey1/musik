@@ -4,7 +4,7 @@ import Foundation
 // so `impression_id` maps to `impressionId`, `cover_track_id` to `coverTrackId`, etc.
 // Almost every field is optional: the server omits empty values.
 
-struct Track: Decodable, Identifiable, Hashable {
+struct Track: Decodable, Identifiable, Hashable, Sendable {
     var id: Int
     var plays: Int?
     var artist: String?
@@ -15,6 +15,7 @@ struct Track: Decodable, Identifiable, Hashable {
     var duration: Double?
     var stream: String?
     var artwork: String?
+    var playbackV2: Bool?
     var impressionId: String?
     var requestId: String?
     var source: String?
@@ -116,7 +117,7 @@ struct Mix: Decodable, Identifiable, Hashable {
         switch kind {
         case "later": return n > 0 ? "\(n) в очереди" : "пусто — добавь с плеера"
         case "favorites": return n > 0 ? "\(n) ♥" : "жми ♥ на треке"
-        default: return ready == true ? "\(n) треков" : "нажми «Обновить миксы»"
+        default: return ready == true ? "\(n) \(tracksWord(n))" : "нажми «Обновить миксы»"
         }
     }
 }
@@ -125,7 +126,7 @@ struct MixesResponse: Decodable {
     var mixes: [Mix]
 }
 
-struct ArtistItem: Decodable, Identifiable, Hashable {
+struct ArtistItem: Decodable, Identifiable, Hashable, Sendable {
     var artist: String
     var tracks: Int?
     var coverTrackId: Int?
@@ -135,7 +136,7 @@ struct ArtistItem: Decodable, Identifiable, Hashable {
     var id: String { artist }
 }
 
-struct AlbumItem: Decodable, Identifiable, Hashable {
+struct AlbumItem: Decodable, Identifiable, Hashable, Sendable {
     var artist: String?
     var album: String
     var tracks: Int?

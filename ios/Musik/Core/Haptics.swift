@@ -9,14 +9,11 @@ enum Haptics {
 
     private static var enabled: Bool { Settings.shared.haptics }
 
-    /// Liking: two beats in time with the heart's pulse.
-    static func heartbeat() {
+    private static let success = UINotificationFeedbackGenerator()
+
+    static func liked() {
         guard enabled else { return }
-        medium.prepare()
-        medium.impactOccurred(intensity: 1)
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.36) {
-            medium.impactOccurred(intensity: 0.7)
-        }
+        success.notificationOccurred(.success)
     }
 
     /// Play / pause, starting the radio: a firmer tap.

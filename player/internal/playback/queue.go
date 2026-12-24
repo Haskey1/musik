@@ -424,12 +424,15 @@ func (e *Engine) createCurrentImpression(sess *Session, source, reason string) {
 	if sess == nil || sess.Current == 0 || source == "" || sess.Mode == "share" {
 		return
 	}
-	item := queue.Item{TrackID: sess.Current, ImpressionID: db.NewID(), RequestID: db.NewID(), Source: source}
-	if row, ok := e.Idx.RowOf(sess.Current); ok {
-		meta := e.Idx.MetaAt(row)
-		item.Artist, item.Title, item.Album = meta.Artist, meta.Title, meta.Album
-		item.Path, item.Duration, item.ClusterID = meta.Path, meta.Duration, meta.ClusterID
+	item, request, impression := e.currentImpression(sess, sess.Current, source, reason)
+	if err := e.Store.CreateRecommendationRequest(request, []db.RecommendationImpression{impression}, nil); err == nil {
+		sess.CurrentItem = item
 	}
+}
+
+func (e *Engine) currentImpression(sess *Session, trackID int64, source, reason string) (queue.Item, db.RecommendationRequest, db.RecommendationImpression) {
+	item := e.trackItem(trackID)
+	item.ImpressionID, item.RequestID, item.Source = db.NewID(), db.NewID(), source
 	item.FeaturesJSON = `{"schema_version":1,"start":true}`
 	if reason == "radio_start" && sess.Mode == "radio" {
 		item.FeaturesJSON = `{"schema_version":1,"start":true,"personal_radio":false}`
@@ -437,22 +440,24 @@ func (e *Engine) createCurrentImpression(sess *Session, source, reason string) {
 			item.FeaturesJSON = `{"schema_version":1,"start":true,"personal_radio":true}`
 		}
 	}
-	err := e.Store.CreateRecommendationRequest(db.RecommendationRequest{
+	request := db.RecommendationRequest{
 		RequestID: item.RequestID, SessionID: sess.ID, Reason: reason,
 		PolicyVersion: "queue-core-v1", ModelVersion: e.Ranker.ModelVersion,
 		CandidateCount: e.Idx.Size(),
-	}, []db.RecommendationImpression{{
+	}
+	impression := db.RecommendationImpression{
 		ImpressionID: item.ImpressionID, RequestID: item.RequestID,
-		SessionID: sess.ID, TrackID: sess.Current, Position: 0,
+		SessionID: sess.ID, TrackID: trackID, Position: 0,
 		Maturity: e.Maturity(), Mode: sess.Mode, Source: source,
 		FeaturesJSON: item.FeaturesJSON,
-	}}, nil)
-	if err == nil {
-		sess.CurrentItem = item
 	}
+	return item, request, impression
 }
 
 func (e *Engine) RebuildFixedQueue(sess *Session) {
+	if IsFixedMode(sess.Mode) && sess.Current != 0 && sess.CurrentItem.ImpressionID == "" {
+		e.createCurrentImpression(sess, "manual", "playlist")
+	}
 	sess.Queue = nil
 	limit := e.Cfg.QueueSize
 	if IsFixedMode(sess.Mode) {

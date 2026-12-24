@@ -81,6 +81,8 @@ struct LoginView: View {
                     .foregroundStyle(Theme.muted)
             }
             .padding(24)
+            .frame(maxWidth: 560)
+            .frame(maxWidth: .infinity)
         }
         .scrollDismissesKeyboard(.interactively)
         .onAppear { if baseURL.isEmpty { baseURL = app.settings.baseURL } }

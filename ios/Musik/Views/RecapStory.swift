@@ -57,7 +57,7 @@ struct RecapStory: Decodable {
     var character: (name: String, reason: String)? {
         guard plays >= 30, tracks >= 5, days.count >= 3 else { return nil }
         if tracks * 4 <= plays {
-            return ("Однолюб", "На каждый трек приходится в среднем \(plays / tracks) прослушиваний. К любимому звуку хочется возвращаться.")
+            return ("Однолюб", "На каждый трек приходится в среднем \(plays / tracks) \(RussianCount.plays(plays / tracks)). К любимому звуку хочется возвращаться.")
         }
         if hours.prefix(6).reduce(0,+) * 2 > plays {
             return ("Ночной меломан", "Больше половины твоих прослушиваний — между полуночью и шестью утра.")

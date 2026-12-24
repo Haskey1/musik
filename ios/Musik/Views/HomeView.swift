@@ -18,23 +18,32 @@ struct HomeView: View {
     @State private var tracks: [Track] = []
     @State private var maturity: String?
     @State private var loaded = false
+    @State private var loadIssue: LoadIssue?
+    @State private var loadingHome = false
     @State private var refreshingMixes = false
     @State private var recapAvailability: RecapAvailability?
     @State private var showRecap = false
     @StateObject private var morning = MorningStore()
     @Environment(\.scenePhase) private var phase
 
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 28) {
                 header
-                if !loaded {
+                if let loadIssue {
+                    Button(loadIssue.message + " · Повторить") { Task { await load() } }
+                }
+                if !loaded && loadIssue == nil {
                     ProgressView().frame(maxWidth: .infinity).padding(.top, 40)
                 }
                 shelves
             }
             .padding(.bottom, 24)
         }
+        .resetScrollOnReselect(tab: 0)
         .refreshable {
             await morning.refresh(app.api)
             await loadRecapAvailability()
@@ -65,7 +74,8 @@ struct HomeView: View {
 
     private var header: some View {
         VStack(alignment: .leading, spacing: 14) {
-            HStack(alignment: .center) {
+            let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 10)) : AnyLayout(HStackLayout(alignment: .center))
+            layout {
                 HStack(spacing: 12) {
                     Image(systemName: "music.note")
                         .font(.title2.bold())
@@ -93,11 +103,11 @@ struct HomeView: View {
                 .buttonStyle(.plain)
             }
             if let availability = recapAvailability, availability.available {
-                YearRecapBanner(year: availability.year, animate: animateRadio && !showRecap,
+                YearRecapBanner(year: availability.year, animate: animateRadio && !showRecap && !reduceMotion,
                                 radioBackdrop: radioBackdrop) { showRecap = true }
             }
             RadioCard(morning: morning, heroArtist: heroArtist, fallbackTrackId: heroTrackId,
-                      animate: animateRadio && !showRecap, loaded: loaded, backdrop: radioBackdrop)
+                      animate: animateRadio && !showRecap && !reduceMotion, loaded: loaded, backdrop: radioBackdrop)
         }
         .padding(.horizontal, 16)
         .padding(.top, 12)
@@ -153,7 +163,7 @@ struct HomeView: View {
                 ForEach(week) { mix in MixCard(mix: mix) { playMix(mix) } }
             }
         }
-        if loaded && main.isEmpty && week.isEmpty && !app.offlineLaunch {
+        if loaded && loadIssue == nil && main.isEmpty && week.isEmpty && !app.offlineLaunch {
             Shelf(title: "Для тебя сегодня", subtitle: "Ещё не собрано", trailing: AnyView(refreshMixesButton)) {
                 EmptyView()
             }
@@ -178,6 +188,7 @@ struct HomeView: View {
             .padding(.vertical, 7)
             .background(Theme.surfaceHigh, in: Capsule())
             .overlay(Capsule().stroke(Color.white.opacity(0.08)))
+            .tapTarget()
         }
         .buttonStyle(.plain)
         .disabled(refreshingMixes)
@@ -248,7 +259,7 @@ struct HomeView: View {
             }
         }
         if loaded && mixes.isEmpty && tracks.isEmpty {
-            EmptyHint(text: "Библиотека пуста или сервер ещё индексирует треки.")
+            if loadIssue == nil { EmptyHint(text: "Библиотека пуста или сервер ещё индексирует треки.") }
         }
     }
 
@@ -263,37 +274,48 @@ struct HomeView: View {
     // MARK: Data
 
     private func load() async {
+        guard !loadingHome else { return }
+        loadingHome = true
+        defer { loadingHome = false }
         let api = app.api
-        async let m = try? api.mixes()
-        async let r = try? api.recommendFavorites()
-        async let n = try? api.discover(resurfaced: false)
-        async let o = try? api.discover(resurfaced: true)
-        async let ar = try? api.artists(limit: 28)
-        async let al = try? api.albums(limit: 28)
-        async let tr = try? api.library(limit: 36)
-        async let p = try? api.profile()
-        async let f = try? api.favorites()
-
-        mixes = await m ?? mixes
-        recs = await r ?? recs
-        newTips = await n ?? newTips
-        oldTips = await o ?? oldTips
-        artists = await ar ?? artists
-        albums = await al ?? albums
-        tracks = await tr ?? tracks
-        maturity = (await p)?.maturity ?? maturity
-        if let fav = await f { applyFavorites(fav) }
+        async let m = loadResult({ try await api.mixes() })
+        async let r = loadResult({ try await api.recommendFavorites() })
+        async let n = loadResult({ try await api.discover(resurfaced: false) })
+        async let o = loadResult({ try await api.discover(resurfaced: true) })
+        async let ar = loadResult({ try await api.artists(limit: 28) })
+        async let al = loadResult({ try await api.albums(limit: 28) })
+        async let tr = loadResult({ try await api.library(limit: 36) })
+        async let p = loadResult({ try await api.profile() })
+        async let f = loadResult({ try await api.favorites() })
+        let (mix, rec, fresh, resurfaced, art, alb, catalog, profile, fav) = await (m, r, n, o, ar, al, tr, p, f)
+        guard !Task.isCancelled else { return }
+        if let value = try? mix.get() { mixes = value }
+        if let value = try? rec.get() { recs = value }
+        if let value = try? fresh.get() { newTips = value }
+        if let value = try? resurfaced.get() { oldTips = value }
+        if let value = try? art.get() { artists = value }
+        if let value = try? alb.get() { albums = value }
+        if let value = try? catalog.get() { tracks = value }
+        if let value = try? profile.get() { maturity = value.maturity }
+        if let value = try? fav.get() { applyFavorites(value) }
+        loadIssue = [mix.loadIssue, rec.loadIssue, fresh.loadIssue, resurfaced.loadIssue, art.loadIssue,
+                     alb.loadIssue, catalog.loadIssue, profile.loadIssue, fav.loadIssue].compactMap { $0 }.first
         loaded = true
     }
 
     private func loadFavorites() async {
         let api = app.api
-        async let f = try? api.favorites()
-        async let m = try? api.mixes()
-        async let r = try? api.recommendFavorites()
-        if let fav = await f { applyFavorites(fav) }
-        mixes = await m ?? mixes
-        recs = await r ?? recs
+        async let f = loadResult({ try await api.favorites() })
+        async let m = loadResult({ try await api.mixes() })
+        async let r = loadResult({ try await api.recommendFavorites() })
+        let (fav, mix, recommendations) = await (f, m, r)
+        guard !Task.isCancelled else { return }
+        if let value = try? fav.get() { applyFavorites(value) }
+        if let value = try? mix.get() { mixes = value }
+        if let value = try? recommendations.get() { recs = value }
+        if let issue = [fav.loadIssue, mix.loadIssue, recommendations.loadIssue].compactMap({ $0 }).first {
+            loadIssue = issue
+        }
     }
 
     private func applyFavorites(_ fav: FavoritesResponse) {
@@ -303,12 +325,24 @@ struct HomeView: View {
         app.favoriteAlbums = Set((fav.albums ?? []).map(\.id))
     }
 
+    private func reloadMixes() async {
+        do {
+            let value = try await app.api.mixes()
+            try Task.checkCancellation()
+            mixes = value
+        } catch {
+            if let issue = LoadIssue.from(error) { app.show(issue.message) }
+        }
+    }
+
     private func refreshMixes() async {
+        guard !refreshingMixes else { return }
         refreshingMixes = true
         defer { refreshingMixes = false }
         do {
             guard let id = try await app.api.enqueueJob("mix_pack") else {
-                app.show("Обновление поставлено в очередь")
+                app.show("Сервер не вернул номер задания. Проверяю текущие миксы")
+                await reloadMixes()
                 return
             }
             app.show("Собираю миксы…")
@@ -317,8 +351,7 @@ struct HomeView: View {
                 let job = try await app.api.job(id)
                 switch job.status {
                 case "done":
-                    app.show("Миксы обновлены")
-                    await load()
+                    await reloadMixes()
                     return
                 case "failed", "error", "cancelled":
                     app.show(job.error.nonEmpty ?? "Не удалось обновить миксы")
@@ -327,13 +360,15 @@ struct HomeView: View {
                     continue
                 }
             }
+            app.show("Миксы ещё собираются. Обнови экран позже")
         } catch {
-            app.show(error)
+            if let issue = LoadIssue.from(error) { app.show(issue.message) }
         }
     }
 }
 
 struct TipCard: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
     @EnvironmentObject var player: PlayerController
     let tip: DiscoverTip
 
@@ -348,10 +383,10 @@ struct TipCard: View {
             VStack(alignment: .leading, spacing: 6) {
                 ArtworkView(trackId: tip.coverTrackId, size: 256, fallback: tip.album ?? "♪", cornerRadius: 12)
                     .frame(width: 160, height: 160)
-                Text(tip.album ?? "—").font(.subheadline.weight(.semibold)).lineLimit(1)
-                Text(tip.artist ?? "").font(.caption).foregroundStyle(Theme.muted).lineLimit(1)
+                Text(tip.album ?? "—").font(.subheadline.weight(.semibold)).lineLimit(typeSize.isAccessibilitySize ? nil : 1)
+                Text(tip.artist ?? "").font(.caption).foregroundStyle(Theme.muted).lineLimit(typeSize.isAccessibilitySize ? nil : 1)
                 if let why = tip.explanation.nonEmpty {
-                    Text(why).font(.caption2).foregroundStyle(Theme.teal).lineLimit(2)
+                    Text(why).font(.caption2).foregroundStyle(Theme.muted).lineLimit(typeSize.isAccessibilitySize ? nil : 2)
                 }
             }
             .frame(width: 160, alignment: .leading)
@@ -364,6 +399,9 @@ struct TipCard: View {
 /// The home radio hero. Artist photos are validated before this view receives
 /// them; unsuitable artwork automatically becomes a soft cover-derived scene.
 private struct RadioCard: View {
+    @ScaledMetric(relativeTo: .body) private var cardHeight: CGFloat = 390
+    @ScaledMetric(relativeTo: .body) private var headlineWidth: CGFloat = 180
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @EnvironmentObject var player: PlayerController
     @ObservedObject var morning: MorningStore
     @State private var page = 1
@@ -392,7 +430,7 @@ private struct RadioCard: View {
                 radio.tag(1)
             }
             .tabViewStyle(.page(indexDisplayMode: .never))
-            .frame(height: 390)
+            .frame(height: cardHeight)
             .clipShape(RoundedRectangle(cornerRadius: 30, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: 30).stroke(Color.white.opacity(0.1)).allowsHitTesting(false))
             .shadow(color: .black.opacity(0.28), radius: 22, y: 12)
@@ -401,18 +439,17 @@ private struct RadioCard: View {
             HStack(spacing: 0) {
                 ForEach(0..<2) { i in
                     let fresh = i == 0 && !morning.signature.isEmpty && seen != morning.signature
-                    Button { withAnimation { page = i } } label: {
+                    Button { withAnimation(reduceMotion ? nil : .default) { page = i } } label: {
                         Circle().fill(fresh ? Theme.accent : Theme.cream.opacity(i == page ? 1 : 0.3))
                             .frame(width: 7, height: 7)
                             .shadow(color: fresh ? Theme.accent : .clear, radius: 5)
-                            .frame(width: 26, height: 24).contentShape(Rectangle())
+                            .tapTarget()
                     }
                     .accessibilityLabel(i == 0 ? "Утренний выпуск" : "Радио")
                     .accessibilityAddTraits(i == page ? .isSelected : [])
                 }
             }
             .frame(maxWidth: .infinity)
-            .padding(.vertical, -8)
             moodButtons
         }
     }
@@ -431,8 +468,8 @@ private struct RadioCard: View {
                         .foregroundStyle(Theme.accentBright)
 
                     Text("Твой день.\nТвоя музыка.")
-                        .font(.display(24))
-                        .frame(maxWidth: 180, alignment: .leading)
+                        .musikDisplay(24)
+                        .frame(maxWidth: headlineWidth, alignment: .leading)
                         .fixedSize(horizontal: false, vertical: true)
 
                     Spacer(minLength: 4)
@@ -456,6 +493,7 @@ private struct RadioCard: View {
                                 .frame(minWidth: 170, minHeight: 40)
                                 .background(Color.black.opacity(0.22), in: Capsule())
                                 .overlay(Capsule().stroke(Color.white.opacity(0.3)))
+                                .tapTarget()
                         }
                         .buttonStyle(.plain)
                     }
@@ -468,7 +506,7 @@ private struct RadioCard: View {
                 }
                 .padding(22)
             }
-            .frame(height: 390)
+            .frame(maxHeight: .infinity)
     }
 
     private var moodButtons: some View {
@@ -526,6 +564,7 @@ private struct MoodHeroButtonStyle: ButtonStyle {
 /// Small wrapping rows for mood buttons and artist chips (iOS 16).
 struct MoodLayout: Layout {
     var spacing: CGFloat = 8
+    var centered = false
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
         arrange(subviews, width: proposal.width ?? 320).size
@@ -556,12 +595,24 @@ struct MoodLayout: Layout {
             x += size.width + spacing
             rowHeight = max(rowHeight, size.height)
         }
+        if centered {
+            var start = 0
+            while start < points.count {
+                var end = start + 1
+                while end < points.count && points[end].y == points[start].y { end += 1 }
+                let last = end - 1
+                let right = points[last].x + subviews[last].sizeThatFits(ProposedViewSize(width: width, height: nil)).width
+                for index in start..<end { points[index].x += max(0, (width - right) / 2) }
+                start = end
+            }
+        }
         return (CGSize(width: width, height: y + rowHeight), points)
     }
 }
 
 /// Three bars bouncing while the radio plays.
 private struct SoundBars: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var up = false
 
     var body: some View {
@@ -569,11 +620,12 @@ private struct SoundBars: View {
             ForEach(0..<3, id: \.self) { i in
                 Capsule()
                     .frame(width: 5, height: up ? [22, 14, 26][i] : [10, 24, 12][i])
-                    .animation(.easeInOut(duration: [0.45, 0.35, 0.5][i]).repeatForever(autoreverses: true), value: up)
+                    .animation(reduceMotion ? nil : .easeInOut(duration: [0.45, 0.35, 0.5][i]).repeatForever(autoreverses: true), value: up)
             }
         }
         .frame(height: 28)
-        .onAppear { up = true }
+        .onAppear { up = !reduceMotion }
+        .onChange(of: reduceMotion) { up = !$0 }
     }
 }
 

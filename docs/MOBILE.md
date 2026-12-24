@@ -507,7 +507,7 @@ Logout: удалить token + `POST /logout` (best-effort) + stop audio.
 
 ### Device QA
 
-- Android 12+ / iOS 16+.
+- Android 12+ / iOS 17+ (SwiftUI).
 - Background 10+ мин, lock screen skip.
 - flac + mp3 в одной сессии.
 - Share link opens in VLC (system share), app itself uses app protocol.

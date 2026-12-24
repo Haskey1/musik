@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/torwin-job/musik/player/internal/db"
+	"github.com/torwin-job/musik/player/internal/queue"
 	"github.com/torwin-job/musik/player/internal/taste"
 )
 
@@ -52,6 +53,14 @@ func (e *Engine) ApplyEvent(sess *Session, ev Event) EventResult {
 	if ev.EventID == "" {
 		ev.EventID = db.NewID()
 	}
+	repeating := ev.Type == "track_end" && ev.Reason == "repeat"
+	failed := ev.Type == "playback_error"
+	terminal := ev.Type == "track_end" || ev.Type == "skip" || failed
+	lifecycleEvent := terminal || ev.Type == "track_start" || ev.Type == "progress"
+	explicit := ev.ImpressionID != ""
+	if ev.ImpressionID == "" && len(sess.DailyIDs) > 0 && ev.TrackID == sess.Current {
+		ev.ImpressionID = sess.CurrentItem.ImpressionID
+	}
 	ref, err := e.Store.ResolveImpression(ev.ImpressionID, sess.ID, ev.TrackID)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		if errors.Is(err, db.ErrAmbiguousImpression) {
@@ -62,6 +71,29 @@ func (e *Engine) ApplyEvent(sess *Session, ev Event) EventResult {
 	if err == nil {
 		ev.ImpressionID = ref.ImpressionID
 	}
+	var queuedStart queue.Item
+	if lifecycleEvent {
+		current := ev.TrackID == sess.Current && ev.ImpressionID == sess.CurrentItem.ImpressionID
+		if !current && ev.Type == "track_start" && len(sess.DailyIDs) == 0 && !ref.Played && !ref.Closed {
+			// A client can start a still-pending item from the radio queue ahead
+			// of the server. Its impression becomes the current occurrence.
+			for _, item := range sess.Queue {
+				if item.TrackID == ev.TrackID && item.ImpressionID == ev.ImpressionID {
+					queuedStart = item
+					break
+				}
+			}
+		}
+		unboundLegacy := !explicit && ev.ImpressionID == "" && ev.TrackID == sess.Current && !repeating
+		if ref.Closed || (explicit && err != nil) || (!current && queuedStart.TrackID == 0 && !unboundLegacy) ||
+			(repeating && ref.ImpressionID == "") {
+			reason := "stale_playback"
+			if terminal && ref.Closed && !repeating && !failed {
+				reason = "already_closed"
+			}
+			return EventResult{OK: true, IsEnd: terminal, Ignored: true, IgnoreReason: reason, NextID: sess.Current}
+		}
+	}
 	source := "manual"
 	requestID := ""
 	played := false
@@ -69,27 +101,42 @@ func (e *Engine) ApplyEvent(sess *Session, ev Event) EventResult {
 		source, requestID = ref.Source, ref.RequestID
 		played = ref.Played
 	}
-	apply := func(outcome string, ratio float64) (db.LifecycleResult, error) {
-		return e.Store.ApplyLifecycleEvent(db.LifecycleEvent{
+	event := func(outcome string, ratio float64) db.LifecycleEvent {
+		return db.LifecycleEvent{
 			EventID: ev.EventID, Type: ev.Type, TrackID: ev.TrackID,
 			SessionID: sess.ID, ImpressionID: ev.ImpressionID,
 			RequestID: requestID, Source: source, ClientID: ev.ClientID,
 			DeviceID: ev.DeviceID, Reason: ev.Reason,
 			PositionSec: ev.PositionSec, DurationSec: ev.DurationSec,
 			ListenedSec: ev.ListenedSec, ListenedRatio: ratio, Outcome: outcome,
-		})
+		}
+	}
+	transitionFrom := sess.Prev
+	if ref.Repeat {
+		transitionFrom = 0
+	} else if queuedStart.TrackID != 0 && queuedStart.TrackID != sess.Current {
+		transitionFrom = sess.Current
 	}
 	switch ev.Type {
 	case "track_start":
-		lifecycle, err := apply("", 0)
+		if ref.Played {
+			return EventResult{OK: true, Ignored: true, IgnoreReason: "duplicate_event"}
+		}
+		start := event("", 0)
+		if queuedStart.TrackID != 0 && queuedStart.ImpressionID != sess.CurrentItem.ImpressionID {
+			start.DisplacedImpressionID = sess.CurrentItem.ImpressionID
+		}
+		lifecycle, err := e.Store.ApplyLifecycleEvent(start)
 		if err != nil {
 			return EventResult{Error: err.Error()}
 		}
-		if !lifecycle.Inserted {
+		if !lifecycle.Inserted || (ev.ImpressionID != "" && !lifecycle.LifecycleChanged) {
 			return EventResult{OK: true, Ignored: true, IgnoreReason: "duplicate_event"}
 		}
-		if sess.Current != 0 && sess.Current != ev.TrackID {
+		if queuedStart.TrackID != 0 {
+			e.rememberBack(sess)
 			sess.Prev = sess.Current
+			sess.CurrentItem = queuedStart
 		}
 		sess.Current = ev.TrackID
 		e.ExcludeTrack(sess, ev.TrackID)
@@ -100,19 +147,21 @@ func (e *Engine) ApplyEvent(sess *Session, ev Event) EventResult {
 			e.Idx.BumpShownLocal(ev.TrackID)
 			_ = e.Store.BumpRecStats(ev.TrackID, 1, 0, 0)
 		}
-		if sess.Prev != 0 && sess.Prev != ev.TrackID {
-			_ = e.Store.BumpTransition(sess.Prev, ev.TrackID, 1.0)
-			e.BumpTransitionMem(sess.Prev, ev.TrackID, 1.0)
+		if transitionFrom != 0 && transitionFrom != ev.TrackID {
+			_ = e.Store.BumpTransition(transitionFrom, ev.TrackID, 1.0)
+			e.BumpTransitionMem(transitionFrom, ev.TrackID, 1.0)
 		}
 		if len(sess.DailyIDs) == 0 && len(sess.Queue) < e.Cfg.QueueSize/2 {
 			e.RefreshQueue(sess, ev.TrackID, "refill")
+		} else if queuedStart.TrackID != 0 {
+			e.persistLocked(sess)
 		}
 		return EventResult{OK: true}
 
 	case "progress":
 		if sess.LastProgressWrite.IsZero() ||
 			time.Since(sess.LastProgressWrite) >= 45*time.Second {
-			if _, err := apply("", 0); err != nil {
+			if _, err := e.Store.ApplyLifecycleEvent(event("", 0)); err != nil {
 				return EventResult{Error: err.Error()}
 			}
 			sess.LastProgressWrite = time.Now()
@@ -125,7 +174,7 @@ func (e *Engine) ApplyEvent(sess *Session, ev Event) EventResult {
 		}
 		return EventResult{OK: true}
 
-	case "track_end", "skip":
+	case "track_end", "skip", "playback_error":
 		reason := ev.Reason
 		if ev.Type == "skip" && reason == "" {
 			reason = "skipped"
@@ -153,12 +202,26 @@ func (e *Engine) ApplyEvent(sess *Session, ev Event) EventResult {
 			ratio = 1
 		}
 		outcome := "partial"
-		if reason == "completed" || ratio >= 0.8 {
+		if failed {
+			outcome = "abandoned"
+		} else if reason == "completed" || ratio >= 0.8 {
 			outcome = "finished"
 		} else if (ev.Type == "skip" || reason == "skipped") && ratio < 0.3 {
 			outcome = "early_skip"
 		}
-		lifecycle, err := apply(outcome, ratio)
+		var lifecycle db.LifecycleResult
+		var repeatItem queue.Item
+		var err error
+		if repeating {
+			item, request, impression := e.currentImpression(sess, sess.Current, "manual", "repeat")
+			repeatItem = item
+			// Drain older asynchronous snapshots before writing the new current
+			// occurrence in the same transaction as the terminal event.
+			e.flush()
+			lifecycle, err = e.Store.ApplyRepeatEvent(event(outcome, ratio), request, impression, playSessionRow(sess, item))
+		} else {
+			lifecycle, err = e.Store.ApplyLifecycleEvent(event(outcome, ratio))
+		}
 		if err != nil {
 			return EventResult{Error: err.Error()}
 		}
@@ -168,18 +231,18 @@ func (e *Engine) ApplyEvent(sess *Session, ev Event) EventResult {
 				NextID: sess.Current,
 			}
 		}
-		if !lifecycle.LifecycleChanged {
-			if lifecycle.AlreadyClosed {
-				return EventResult{
-					OK: true, IsEnd: true, Ignored: true, IgnoreReason: "already_closed",
-					NextID: sess.Current,
-				}
+		if lifecycle.AlreadyClosed || !lifecycle.LifecycleChanged {
+			return EventResult{OK: true, IsEnd: true, Ignored: true, IgnoreReason: "already_closed", NextID: sess.Current}
+		}
+		if lifecycle.Abandoned || failed {
+			// A decoder failure or a missing start leaves no training signal.
+			if repeating {
+				sess.CurrentItem = repeatItem
+				sess.LastProgressWrite = time.Time{}
+				return EventResult{OK: true, IsEnd: true, NextID: sess.Current}
 			}
 			nextID := e.Advance(sess)
-			return EventResult{
-				OK: true, IsEnd: true, Ignored: true, IgnoreReason: "already_closed",
-				NextID: nextID, Ended: nextID == 0,
-			}
+			return EventResult{OK: true, IsEnd: true, NextID: nextID, Ended: nextID == 0}
 		}
 		signed, action := taste.WeightFromListen(listened, dur, reason)
 		daypart := db.DayPart(time.Now().Hour())
@@ -211,24 +274,33 @@ func (e *Engine) ApplyEvent(sess *Session, ev Event) EventResult {
 			_ = e.Store.BumpRecStats(ev.TrackID, 0, 0, 1)
 			e.Idx.BumpCompletedLocal(ev.TrackID)
 		}
-		if sess.Prev != 0 && sess.Prev != ev.TrackID && sess.Mode != "share" {
+		if transitionFrom != 0 && transitionFrom != ev.TrackID {
 			provenance := "radio"
 			if sess.CurrentItem.Source == "manual" {
 				provenance = "manual"
 			}
-			_ = e.Store.RecordOutcomeTransition(sess.Prev, ev.TrackID, outcome, provenance)
+			_ = e.Store.RecordOutcomeTransition(transitionFrom, ev.TrackID, outcome, provenance)
 		}
 		e.ObserveExploreOutcome(source, outcome, true)
 		e.ExcludeTrack(sess, ev.TrackID)
-		if len(sess.DailyIDs) == 0 {
+		if len(sess.DailyIDs) == 0 && !repeating {
 			e.dropFromQueue(sess, ev.TrackID)
 		}
-		if sess.PersonalRadio() && ev.TrackID == sess.Current {
-			if reason := e.personalRadioEnd(sess, ev, outcome); reason != "" {
-				e.RefreshQueue(sess, ev.TrackID, reason)
+		var result EventResult
+		if repeating {
+			sess.CurrentItem = repeatItem
+			sess.LastProgressWrite = time.Time{}
+			e.persistLocked(sess)
+			result = EventResult{OK: true, IsEnd: true, NextID: sess.Current}
+		} else {
+			if sess.PersonalRadio() && ev.TrackID == sess.Current {
+				if reason := e.personalRadioEnd(sess, ev, outcome); reason != "" {
+					e.RefreshQueue(sess, ev.TrackID, reason)
+				}
 			}
+			nextID := e.Advance(sess)
+			result = EventResult{OK: true, IsEnd: true, NextID: nextID, Ended: nextID == 0}
 		}
-		nextID := e.Advance(sess)
 		if len(finishedVector) > 0 {
 			// Keep the updated in-memory taste for the refill. Disk writes and
 			// centroid rebuilding can run after advancing and warming the stream.
@@ -238,10 +310,8 @@ func (e *Engine) ApplyEvent(sess *Session, ev Event) EventResult {
 				e.learnContexts(contextIDs, finishedVector, 1)
 			})
 		}
-		return EventResult{
-			OK: true, IsEnd: true, SignedWeight: signed,
-			NextID: nextID, Ended: nextID == 0,
-		}
+		result.SignedWeight = signed
+		return result
 
 	case "like", "dislike":
 		if sess.Rated == nil {
@@ -254,7 +324,7 @@ func (e *Engine) ApplyEvent(sess *Session, ev Event) EventResult {
 				IgnoreReason: "already_" + ev.Type, Rating: prev,
 			}
 		}
-		lifecycle, err := apply("", 0)
+		lifecycle, err := e.Store.ApplyLifecycleEvent(event("", 0))
 		if err != nil {
 			return EventResult{Error: err.Error()}
 		}

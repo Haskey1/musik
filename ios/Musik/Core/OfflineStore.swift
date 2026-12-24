@@ -2,7 +2,7 @@ import Foundation
 import UIKit
 
 /// A track kept on the phone for listening without a connection.
-struct SavedTrack: Codable, Identifiable, Hashable {
+struct SavedTrack: Codable, Identifiable, Hashable, Sendable {
     var id: Int
     var artist: String?
     var title: String?
@@ -37,29 +37,44 @@ final class OfflineStore: ObservableObject {
 
     @Published private(set) var saved: [Int: SavedTrack] = [:]
     @Published private(set) var downloading: Set<Int> = []
+    @Published private(set) var artworkRevisions: [Int: String] = [:]
     @Published var autoSaveFavorites: Bool {
-        didSet { UserDefaults.standard.set(autoSaveFavorites, forKey: "autoSaveFavorites") }
+        didSet { if persistsPreferences { UserDefaults.standard.set(autoSaveFavorites, forKey: "autoSaveFavorites") } }
     }
 
     weak var api: APIClient?
 
+    private let persistsPreferences: Bool
     private let savedDir: URL
     private let prefetchDir: URL
     private var prefetched: [Int: URL] = [:]
     private var prefetching: Set<Int> = []
     private var prefetchProtected: Set<Int> = []
     private var replacementRevisions: [Int: String] = [:]
-    private var refreshingReplacements: Set<Int> = []
+    private var refreshingReplacements: [Int: Task<Void, Never>] = [:]
+    private var replacementDurations: [Int: Double] = [:]
     private var pending: [(track: Track, auto: Bool)] = []
+    private var activeSave: Task<Void, Never>?
+    private var activeIntent: (id: Int, auto: Bool)?
+    private let testTransfer: ((Track, URL, String?) async -> URL?)?
+    private let testRevision: ((Int) async -> String?)?
+    private let persist: (Data, URL) throws -> Void
     private var worker: Task<Void, Never>?
     private let prefetchLimit = 8
 
-    private init() {
+    init(root: URL? = nil,
+         persist: @escaping (Data, URL) throws -> Void = { try $0.write(to: $1, options: .atomic) },
+         transfer: ((Track, URL, String?) async -> URL?)? = nil,
+         revision: ((Int) async -> String?)? = nil) {
+        self.persist = persist
+        persistsPreferences = root == nil
+        testTransfer = transfer
+        testRevision = revision
         let fm = FileManager.default
         let support = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         let caches = fm.urls(for: .cachesDirectory, in: .userDomainMask)[0]
-        savedDir = support.appendingPathComponent("Offline", isDirectory: true)
-        prefetchDir = caches.appendingPathComponent("Prefetch", isDirectory: true)
+        savedDir = (root ?? support).appendingPathComponent("Offline", isDirectory: true)
+        prefetchDir = (root ?? caches).appendingPathComponent("Prefetch", isDirectory: true)
         try? fm.createDirectory(at: savedDir, withIntermediateDirectories: true)
         try? fm.createDirectory(at: prefetchDir, withIntermediateDirectories: true)
         var values = URLResourceValues()
@@ -67,8 +82,9 @@ final class OfflineStore: ObservableObject {
         var dir = savedDir
         try? dir.setResourceValues(values)
 
-        autoSaveFavorites = UserDefaults.standard.object(forKey: "autoSaveFavorites") as? Bool ?? true
+        autoSaveFavorites = root == nil ? (UserDefaults.standard.object(forKey: "autoSaveFavorites") as? Bool ?? true) : true
         loadIndex()
+        artworkRevisions = saved.compactMapValues(\.replacementRevision)
         for url in (try? fm.contentsOfDirectory(at: prefetchDir, includingPropertiesForKeys: nil)) ?? [] {
             if let id = Int(url.deletingPathExtension().lastPathComponent) { prefetched[id] = url }
         }
@@ -120,48 +136,89 @@ final class OfflineStore: ObservableObject {
     // MARK: Saving
 
     func save(_ track: Track, auto: Bool = false) {
-        if var s = saved[track.id] {
-            if !auto && s.auto {  // an explicit save keeps the file even after an unlike
-                s.auto = false
-                saved[track.id] = s
-                writeIndex()
+        if var record = saved[track.id] {
+            if !auto && record.auto {
+                record.auto = false
+                var next = saved
+                next[track.id] = record
+                if !commit(next) { AppToast.show("Не удалось обновить сохранение") }
             }
             return
         }
-        guard !downloading.contains(track.id), !pending.contains(where: { $0.track.id == track.id }) else { return }
+        if activeIntent?.id == track.id {
+            if !auto { activeIntent?.auto = false }
+            return
+        }
+        if let index = pending.firstIndex(where: { $0.track.id == track.id }) {
+            if !auto { pending[index].auto = false }
+            return
+        }
         pending.append((track, auto))
         runQueue()
     }
 
-    func remove(_ id: Int) {
-        guard let s = saved.removeValue(forKey: id) else { return }
-        try? FileManager.default.removeItem(at: savedDir.appendingPathComponent(s.file))
-        try? FileManager.default.removeItem(at: savedDir.appendingPathComponent("\(id).jpg"))
-        Self.thumbs.removeAllObjects()
-        writeIndex()
-    }
-
-    func removeAll() {
-        for id in Array(saved.keys) { remove(id) }
-    }
-
-    /// Liked tracks follow the like: saved when liked, removed when unliked
-    /// (only if they were saved because of the like, not by hand).
-    func favoriteChanged(_ track: Track, favorited: Bool) {
-        guard autoSaveFavorites else { return }
-        if favorited {
-            save(track, auto: true)
-        } else if saved[track.id]?.auto == true {
-            remove(track.id)
+    private func cancelSaves(_ ids: Set<Int>, autoOnly: Bool) {
+        pending.removeAll { ids.contains($0.track.id) && (!autoOnly || $0.auto) }
+        if let intent = activeIntent, ids.contains(intent.id), !autoOnly || intent.auto {
+            activeIntent = nil
+            activeSave?.cancel()
         }
     }
 
-    /// Brings saved likes in line with the server's list of favorites.
+    private func removeSaved(_ ids: Set<Int>) {
+        let removed = ids.compactMap { saved[$0] }
+        guard !removed.isEmpty else { return }
+        guard commit(saved.filter { !ids.contains($0.key) }) else {
+            AppToast.show("Не удалось обновить список сохранённых треков")
+            return
+        }
+        var failed = false
+        for item in removed {
+            for name in [item.file, "\(item.id).jpg"] {
+                do { try FileManager.default.removeItem(at: savedDir.appendingPathComponent(name)) }
+                catch let error as CocoaError where error.code == .fileNoSuchFile { }
+                catch { failed = true }
+            }
+        }
+        Self.thumbs.removeAllObjects()
+        if failed { AppToast.show("Часть файлов не удалось удалить с устройства") }
+    }
+
+    func remove(_ id: Int) {
+        cancelSaves([id], autoOnly: false)
+        removeSaved([id])
+    }
+
+    func removeAll() {
+        var ids = Set(saved.keys).union(pending.map { $0.track.id })
+        if let activeIntent { ids.insert(activeIntent.id) }
+        cancelSaves(ids, autoOnly: false)
+        removeSaved(ids)
+    }
+
+    func favoriteChanged(_ track: Track, favorited: Bool) {
+        if favorited {
+            if autoSaveFavorites { save(track, auto: true) }
+        } else {
+            cancelSaves([track.id], autoOnly: true)
+            if autoSaveFavorites, saved[track.id]?.auto == true { removeSaved([track.id]) }
+        }
+    }
+
+    func cancelAutomaticSaves() {
+        var ids = Set(pending.filter { $0.auto }.map { $0.track.id })
+        if let activeIntent, activeIntent.auto { ids.insert(activeIntent.id) }
+        cancelSaves(ids, autoOnly: true)
+    }
+
     func syncFavorites(_ tracks: [Track]) {
         guard autoSaveFavorites else { return }
         let ids = Set(tracks.map(\.id))
-        for t in tracks where saved[t.id] == nil { save(t, auto: true) }
-        for s in saved.values where s.auto && !ids.contains(s.id) { remove(s.id) }
+        var obsolete = Set(pending.filter { $0.auto && !ids.contains($0.track.id) }.map { $0.track.id })
+        if let activeIntent, activeIntent.auto && !ids.contains(activeIntent.id) { obsolete.insert(activeIntent.id) }
+        cancelSaves(obsolete, autoOnly: true)
+        // A favorites snapshot may belong to a different account. Only an explicit unlike removes a saved file.
+        for track in tracks where saved[track.id] == nil { save(track, auto: true) }
     }
 
     /// Keep a user's saved copy playable until the replacement finishes downloading.
@@ -169,34 +226,48 @@ final class OfflineStore: ObservableObject {
         guard !revision.isEmpty else { return }
         if replacementRevisions[id] != revision {
             replacementRevisions[id] = revision
+            artworkRevisions[id] = revision
             if let cached = prefetched.removeValue(forKey: id) {
                 try? FileManager.default.removeItem(at: cached)
             }
         }
-        guard let old = saved[id], old.replacementRevision != revision,
-              refreshingReplacements.insert(id).inserted else { return }
-        Task { [weak self] in
+        replacementDurations[id] = duration
+        refreshReplacementIfNeeded(id)
+    }
+
+    private func refreshReplacementIfNeeded(_ id: Int) {
+        guard let revision = replacementRevisions[id], let old = saved[id],
+              old.replacementRevision != revision, refreshingReplacements[id] == nil else { return }
+        refreshingReplacements[id] = Task { [weak self] in
             guard let self else { return }
-            defer { self.refreshingReplacements.remove(id) }
+            defer {
+                self.refreshingReplacements[id] = nil
+                if self.replacementRevisions[id] != revision { self.refreshReplacementIfNeeded(id) }
+            }
             guard let file = await self.fetchAudio(old.track, into: self.savedDir, revision: revision) else { return }
-            guard var current = self.saved[id], current.file == old.file,
+            guard let current = self.saved[id], current.file == old.file,
+                  self.replacementRevisions[id] == revision,
+                  await self.observedRevision(id) == revision,
+                  let latest = self.saved[id], latest.file == current.file,
                   self.replacementRevisions[id] == revision else {
                 try? FileManager.default.removeItem(at: file)
                 return
             }
-            current.file = file.lastPathComponent
-            current.duration = duration
-            current.bytes = (try? FileManager.default.attributesOfItem(atPath: file.path)[.size] as? Int64) ?? 0
-            current.replacementRevision = revision
-            let previous = self.saved[id]
-            self.saved[id] = current
-            guard self.writeIndex() else {
-                self.saved[id] = previous
-                try? FileManager.default.removeItem(at: file)
-                return
+            var track = latest.track
+            track.duration = self.replacementDurations[id] ?? track.duration
+            if self.install(track, file: file, auto: latest.auto, revision: revision, savedAt: latest.savedAt) {
+                await self.fetchArtwork(id)
+            } else {
+                AppToast.show("Не удалось обновить сохранённую версию трека")
             }
-            try? FileManager.default.removeItem(at: self.savedDir.appendingPathComponent(old.file))
         }
+    }
+
+    private func observedRevision(_ id: Int) async -> String? {
+        if let testRevision { return await testRevision(id) }
+        guard let api, let metadata = try? await api.trackReplacement(id, timeout: 3),
+              metadata.status == "replaced", !metadata.revision.isEmpty else { return nil }
+        return metadata.revision
     }
 
     private func runQueue() {
@@ -204,46 +275,93 @@ final class OfflineStore: ObservableObject {
         worker = Task { [weak self] in
             while let self, !self.pending.isEmpty {
                 let job = self.pending.removeFirst()
-                self.downloading.insert(job.track.id)
-                await self.download(job.track, auto: job.auto)
-                self.downloading.remove(job.track.id)
+                let id = job.track.id
+                self.activeIntent = (id, job.auto)
+                self.downloading.insert(id)
+                let task = Task { await self.download(job.track) }
+                self.activeSave = task
+                await task.value
+                self.activeIntent = nil
+                self.activeSave = nil
+                self.downloading.remove(id)
             }
             self?.worker = nil
         }
     }
 
-    private func download(_ track: Track, auto: Bool) async {
-        // Already fetched ahead for playback: keep that file instead of downloading again.
-        if let cached = prefetched[track.id], FileManager.default.fileExists(atPath: cached.path) {
-            let dest = savedDir.appendingPathComponent(cached.lastPathComponent)
-            try? FileManager.default.removeItem(at: dest)
-            if (try? FileManager.default.moveItem(at: cached, to: dest)) != nil {
-                prefetched[track.id] = nil
-                await finishSave(track, file: dest, auto: auto)
+    private func download(_ track: Track) async {
+        let id = track.id
+        for _ in 0..<3 {
+            guard !Task.isCancelled, activeIntent?.id == id else { return }
+            let notified = replacementRevisions[id]
+            // The server treats revision as a cache key. Confirm the applied version
+            // on both sides of the transfer before recording a revision.
+            let before = await observedRevision(id)
+            if Task.isCancelled { return }
+            let file: URL?
+            var usedCache = false
+            if before == nil, notified == nil, let cached = prefetched[id],
+               FileManager.default.fileExists(atPath: cached.path) {
+                let dest = savedDir.appendingPathComponent("\(id)-\(UUID().uuidString).\(cached.pathExtension)")
+                if (try? FileManager.default.copyItem(at: cached, to: dest)) != nil { file = dest; usedCache = true }
+                else { file = await fetchAudio(track, into: savedDir) }
+            } else {
+                file = await fetchAudio(track, into: savedDir, revision: before ?? notified)
+            }
+            guard let file else {
+                if activeIntent?.auto == false, !Task.isCancelled { AppToast.show("Не удалось сохранить «\(track.displayTitle)»") }
                 return
             }
-        }
-        guard let file = await fetchAudio(track, into: savedDir, revision: replacementRevisions[track.id]) else {
-            if !auto { AppToast.show("Не удалось сохранить «\(track.displayTitle)»") }
+            let after = usedCache ? nil : await observedRevision(id)
+            guard !Task.isCancelled, let intent = activeIntent, intent.id == id else {
+                try? FileManager.default.removeItem(at: file)
+                return
+            }
+            if replacementRevisions[id] != notified || (after != nil && after != before) {
+                try? FileManager.default.removeItem(at: file)
+                continue
+            }
+            guard install(track, file: file, auto: intent.auto, revision: before == after ? before : nil) else {
+                AppToast.show("Не удалось сохранить «\(track.displayTitle)»")
+                return
+            }
+            if let cached = prefetched.removeValue(forKey: id) { try? FileManager.default.removeItem(at: cached) }
+            if !intent.auto { AppToast.show("Сохранено: «\(track.displayTitle)»") }
+            await fetchArtwork(id)
             return
         }
-        await finishSave(track, file: file, auto: auto)
+        if activeIntent?.auto == false { AppToast.show("Версия трека меняется. Повтори сохранение") }
     }
 
-    private func finishSave(_ track: Track, file: URL, auto: Bool) async {
-        let bytes = (try? FileManager.default.attributesOfItem(atPath: file.path)[.size] as? Int64) ?? 0
-        saved[track.id] = SavedTrack(id: track.id, artist: track.artist, title: track.title, album: track.album,
-                                     duration: track.duration, file: file.lastPathComponent,
-                                     bytes: bytes, savedAt: Date(), auto: auto)
-        writeIndex()
-        if !auto { AppToast.show("Сохранено: «\(track.displayTitle)»") }
-        await fetchArtwork(track.id)
+    func waitForSaves() async { await worker?.value }
+
+    @discardableResult
+    func install(_ track: Track, file: URL, auto: Bool, revision: String?, savedAt: Date = Date()) -> Bool {
+        let old = saved[track.id]
+        let bytes = (try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+        guard file.deletingLastPathComponent().standardizedFileURL.path == savedDir.standardizedFileURL.path,
+              old?.file != file.lastPathComponent else { return false }
+        let record = SavedTrack(id: track.id, artist: track.artist, title: track.title, album: track.album,
+                                duration: track.duration, file: file.lastPathComponent, bytes: Int64(bytes),
+                                savedAt: savedAt, auto: auto, replacementRevision: revision)
+        var next = saved
+        next[track.id] = record
+        guard bytes > 0, commit(next) else {
+            try? FileManager.default.removeItem(at: file)
+            return false
+        }
+        if let old { try? FileManager.default.removeItem(at: savedDir.appendingPathComponent(old.file)) }
+        if let revision { artworkRevisions[track.id] = revision }
+        return true
     }
 
     private func fetchArtwork(_ id: Int) async {
-        guard let api, let url = api.artworkURL(trackId: id, width: 640),
-              let data = try? await api.data(from: url) else { return }
-        try? data.write(to: savedDir.appendingPathComponent("\(id).jpg"))
+        guard let api, let url = api.artworkURL(trackId: id, width: 640, revision: artworkRevisions[id]),
+              let file = saved[id]?.file,
+              let data = try? await api.data(from: url), !Task.isCancelled, saved[id]?.file == file else { return }
+        if (try? data.write(to: savedDir.appendingPathComponent("\(id).jpg"), options: .atomic)) != nil {
+            Self.thumbs.removeAllObjects()
+        }
         objectWillChange.send()
     }
 
@@ -290,6 +408,7 @@ final class OfflineStore: ObservableObject {
     /// Downloads the track's stream into `dir` as "<id>.<ext>"; the extension comes from
     /// the response type, because AVPlayer recognises local files by it.
     private func fetchAudio(_ track: Track, into dir: URL, revision: String? = nil) async -> URL? {
+        if let testTransfer { return await testTransfer(track, dir, revision) }
         guard let api, let stream = api.streamURL(for: track) else { return nil }
         var url = stream
         if let revision, var components = URLComponents(url: stream, resolvingAgainstBaseURL: false) {
@@ -299,12 +418,15 @@ final class OfflineStore: ObservableObject {
         do {
             let (tmp, resp) = try await api.download(from: url, timeout: 60)
             defer { try? FileManager.default.removeItem(at: tmp) }
-            guard let http = resp as? HTTPURLResponse, http.statusCode == 200,
+            guard !Task.isCancelled, let http = resp as? HTTPURLResponse, http.statusCode == 200,
                   let bytes = try tmp.resourceValues(forKeys: [.fileSizeKey]).fileSize, bytes > 0 else { return nil }
             let mime = http.mimeType?.lowercased()
             guard mime?.hasPrefix("text/") != true, mime != "application/json" else { return nil }
-            let ext = Self.fileExtension(mime: http.mimeType, url: url)
-            let filename = revision != nil && dir == savedDir ? "\(track.id)-\(UUID().uuidString)" : String(track.id)
+            let handle = try FileHandle(forReadingFrom: tmp)
+            let prefix = try handle.read(upToCount: 12) ?? Data()
+            try handle.close()
+            let ext = Self.fileExtension(mime: http.mimeType, url: url, prefix: prefix)
+            let filename = dir == savedDir ? "\(track.id)-\(UUID().uuidString)" : String(track.id)
             let dest = dir.appendingPathComponent("\(filename).\(ext)")
             try? FileManager.default.removeItem(at: dest)
             try FileManager.default.moveItem(at: tmp, to: dest)
@@ -314,7 +436,10 @@ final class OfflineStore: ObservableObject {
         }
     }
 
-    nonisolated static func fileExtension(mime: String?, url: URL) -> String {
+    nonisolated static func fileExtension(mime: String?, url: URL, prefix: Data = Data()) -> String {
+        if prefix.count >= 8, prefix.dropFirst(4).prefix(4).elementsEqual("ftyp".utf8) { return "m4a" }
+        if prefix.count >= 7, prefix.first == 0xff, let second = prefix.dropFirst().first,
+           second & 0xf6 == 0xf0 { return "aac" }
         switch (mime ?? "").lowercased() {
         case "audio/mpeg", "audio/mp3": return "mp3"
         case "audio/mp4", "audio/m4a", "audio/x-m4a", "audio/aac", "audio/aacp": return "m4a"
@@ -335,16 +460,18 @@ final class OfflineStore: ObservableObject {
         guard let data = try? Data(contentsOf: indexURL),
               let list = try? JSONDecoder().decode([SavedTrack].self, from: data) else { return }
         let fm = FileManager.default
-        saved = Dictionary(uniqueKeysWithValues: list
-            .filter { fm.fileExists(atPath: savedDir.appendingPathComponent($0.file).path) }
-            .map { ($0.id, $0) })
+        for record in list where !record.file.isEmpty &&
+            URL(fileURLWithPath: record.file).lastPathComponent == record.file &&
+            record.file != "." && record.file != ".." &&
+            fm.fileExists(atPath: savedDir.appendingPathComponent(record.file).path) {
+            saved[record.id] = record
+        }
     }
 
-    @discardableResult
-    private func writeIndex() -> Bool {
+    private func commit(_ next: [Int: SavedTrack]) -> Bool {
         do {
-            let data = try JSONEncoder().encode(Array(saved.values))
-            try data.write(to: indexURL, options: .atomic)
+            try persist(JSONEncoder().encode(Array(next.values)), indexURL)
+            saved = next
             return true
         } catch {
             return false
@@ -364,8 +491,5 @@ func formatBytes(_ bytes: Int64) -> String {
 }
 
 func tracksWord(_ n: Int) -> String {
-    let m10 = n % 10, m100 = n % 100
-    if m10 == 1 && m100 != 11 { return "трек" }
-    if (2...4).contains(m10) && !(12...14).contains(m100) { return "трека" }
-    return "треков"
+    RussianCount.tracks(n)
 }

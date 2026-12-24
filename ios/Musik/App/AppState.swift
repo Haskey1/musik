@@ -108,6 +108,7 @@ final class AppState: ObservableObject {
                 await refreshFavorites()
                 Task { await refreshArtistPhotos(force: true) }
                 await player.restore()
+                if settings.tokenPersistenceWarning { show("Keychain недоступен. Не удалось перенести данные входа") }
             } else {
                 phase = .login
             }
@@ -171,6 +172,10 @@ final class AppState: ObservableObject {
     }
 
     func login(baseURL: String, mode: LoginMode, username: String, secret: String) async throws {
+        favoriteSession += 1
+        favoriteMutation += 1
+        offline.cancelAutomaticSaves()
+        ImageLoader.shared.clear()
         settings.baseURL = baseURL
         let secret = secret.trimmingCharacters(in: .whitespacesAndNewlines)
         let username = username.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -207,11 +212,17 @@ final class AppState: ObservableObject {
         phase = .ready
         await refreshFavorites()
         await refreshArtistPhotos(force: true)
+        if settings.tokenPersistenceWarning { show("Не удалось сохранить вход в Keychain. Сессия доступна в этом запуске.") }
     }
 
     func logout() async {
+        favoriteSession += 1
+        favoriteRequests.values.forEach { $0.1.cancel() }
+        favoriteRequests.removeAll()
         player.stop(clearSession: true)
         await api.logout()
+        favoriteMutation += 1
+        offline.cancelAutomaticSaves()
         settings.token = nil
         settings.signedInBefore = false
         reconnectTask?.cancel()
@@ -223,11 +234,16 @@ final class AppState: ObservableObject {
         favoriteAlbums = []
         offlineLaunch = false
         phase = .login
+        if settings.tokenPersistenceWarning { show("Keychain не подтвердил удаление данных входа") }
     }
 
     private func handleUnauthorized() {
         guard phase == .ready else { return }
         player.stop(clearSession: false)
+        favoriteSession += 1
+        favoriteMutation += 1
+        offline.cancelAutomaticSaves()
+        ImageLoader.shared.clear()
         phase = .login
         show("Сессия истекла — войди снова")
     }
@@ -238,8 +254,13 @@ final class AppState: ObservableObject {
         await ArtistPhotos.shared.refresh(api, force: force)
     }
 
+    private var favoriteMutation = 0
+    private var favoriteSession = 0
+    private var favoriteRequests: [Int: (UUID, Task<Bool?, Never>)] = [:]
+
     func refreshFavorites() async {
-        guard let fav = try? await api.favorites() else { return }
+        let revision = favoriteMutation
+        guard let fav = try? await api.favorites(), !Task.isCancelled, revision == favoriteMutation, favoriteRequests.isEmpty else { return }
         offline.syncFavorites((fav.tracks ?? []).map(\.asTrack))
         favoriteTracks = Set((fav.tracks ?? []).map(\.trackId))
         favoriteArtists = Set((fav.artists ?? []).map(\.artist))
@@ -251,8 +272,26 @@ final class AppState: ObservableObject {
     /// Toggles a track heart; returns the new state.
     @discardableResult
     func toggleFavoriteTrack(_ id: Int, track: Track? = nil) async -> Bool? {
+        let session = favoriteSession
+        let predecessor = favoriteRequests[id]?.1
+        let token = UUID()
+        let task = Task { [weak self] () -> Bool? in
+            _ = await predecessor?.value
+            guard let self, self.favoriteSession == session, !Task.isCancelled else { return nil }
+            return await self.applyFavoriteToggle(id, track: track, session: session)
+        }
+        favoriteRequests[id] = (token, task)
+        let result = await task.value
+        if favoriteRequests[id]?.0 == token { favoriteRequests[id] = nil }
+        return result
+    }
+
+    private func applyFavoriteToggle(_ id: Int, track: Track?, session: Int) async -> Bool? {
         do {
+            favoriteMutation += 1
             let r = try await api.toggleFavorite(["type": "track", "track_id": id])
+            guard favoriteSession == session, !Task.isCancelled else { return nil }
+            favoriteMutation += 1
             if r.favorited { favoriteTracks.insert(id) } else { favoriteTracks.remove(id) }
             offline.favoriteChanged(track ?? Track(id: id), favorited: r.favorited)
             show(r.favorited ? "Любимая песня" : "Песня убрана из любимых")
@@ -301,11 +340,11 @@ final class AppState: ObservableObject {
 
     func show(_ message: String) {
         toastTask?.cancel()
-        withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) { toast = message }
+        toast = message
         toastTask = Task { [weak self] in
             try? await Task.sleep(nanoseconds: 2_600_000_000)
             guard !Task.isCancelled else { return }
-            withAnimation(.easeOut(duration: 0.3)) { self?.toast = nil }
+            self?.toast = nil
         }
     }
 

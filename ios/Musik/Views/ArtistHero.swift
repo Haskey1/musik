@@ -23,6 +23,8 @@ struct ArtistHero: View {
 
     @State private var image: UIImage?
     @State private var restY: CGFloat?
+    @ScaledMetric(relativeTo: .title) private var photoHeight: CGFloat = 470
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         VStack(spacing: 18) {
@@ -30,23 +32,22 @@ struct ArtistHero: View {
                 let y = geo.frame(in: .named(Self.coordinateSpace)).minY
                 let rest = restY ?? y
                 let shift = y - rest              // > 0 pulled down, < 0 scrolled up
-                let pull = max(0, shift)
+                let pull = reduceMotion ? 0 : max(0, shift)
                 // the photo also covers what sits above the content (status / nav bar)
                 let top = max(0, rest)
                 ZStack(alignment: .bottom) {
                     picture
-                        .frame(width: geo.size.width, height: Self.height + top + pull)
+                        .frame(width: geo.size.width, height: photoHeight + top + pull)
                         .clipped()
                         .overlay(fade)
                         // stick to the top while pulled; drift at half speed when scrolled
-                        .offset(y: -top - pull + (shift < 0 ? -shift * 0.45 : 0))
+                        .offset(y: -top - pull + (!reduceMotion && shift < 0 ? -shift * 0.45 : 0))
 
                     VStack(spacing: 6) {
                         Text(artist)
-                            .font(.system(size: 40, weight: .heavy, design: .rounded))
+                            .musikDisplay(40)
                             .multilineTextAlignment(.center)
-                            .lineLimit(2)
-                            .minimumScaleFactor(0.5)
+                            .fixedSize(horizontal: false, vertical: true)
                             .shadow(color: .black.opacity(0.35), radius: 8, y: 2)
                         Text(subtitle)
                             .font(.subheadline.weight(.medium))
@@ -55,18 +56,19 @@ struct ArtistHero: View {
                     .foregroundStyle(.white)
                     .padding(.horizontal, 20)
                     .padding(.bottom, 4)
-                    .opacity(nameOpacity(shift))
+                    .background { Rectangle().fill(.black.opacity(0.38)).blur(radius: 18).allowsHitTesting(false) }
+                    .opacity(reduceMotion ? 1 : nameOpacity(shift))
                 }
                 .onAppear { if restY == nil { restY = y } }
                 .onChange(of: y) { value in
                     if restY == nil { restY = value }
-                    let isCollapsed = value - (restY ?? value) < -(Self.height - 140)
+                    let isCollapsed = value - (restY ?? value) < -(photoHeight - 140)
                     if isCollapsed != collapsed { collapsed = isCollapsed }
                 }
             }
-            .frame(height: Self.height)
+            .frame(height: photoHeight)
 
-            HStack(spacing: 10) {
+            MoodLayout(spacing: 10, centered: true) {
                 Button(action: onPlay) { Label("Играть", systemImage: "play.fill") }
                     .buttonStyle(PrimaryButtonStyle())
                 if let onRadio {

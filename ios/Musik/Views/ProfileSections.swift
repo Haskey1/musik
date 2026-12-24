@@ -25,6 +25,8 @@ struct ProfileSectionView: View {
 private extension View {
     func profileScreen(_ title: String) -> some View {
         self.listStyle(.insetGrouped)
+            .frame(maxWidth: 720)
+            .frame(maxWidth: .infinity)
             .collectionScreen(title)
     }
 }
@@ -359,6 +361,9 @@ private struct HiddenSection: View {
 private struct ShareSection: View {
     @EnvironmentObject var app: AppState
     @State private var shares: [ShareLink] = []
+    @State private var sharesIssue: LoadIssue?
+    @State private var sharesLoaded = false
+    @State private var sharesLoading = false
     @State private var shareItem: ShareItem?
 
     var body: some View {
@@ -367,6 +372,13 @@ private struct ShareSection: View {
                            title: "Твоё радио", detail: "Слушатели не влияют на твой вкус", motif: .broadcast)
                 .collectionHeaderRow()
             Section {
+                if let sharesIssue {
+                    Button(sharesIssue.message + " · Повторить") { Task { await loadShares() } }
+                } else if !sharesLoaded {
+                    ProgressView()
+                } else if shares.isEmpty {
+                    EmptyHint(text: "Ссылок пока нет")
+                }
                 ForEach(shares) { share in
                     VStack(alignment: .leading, spacing: 6) {
                         Text(share.name ?? "musik radio").font(.subheadline.weight(.semibold))
@@ -404,16 +416,29 @@ private struct ShareSection: View {
             .collectionRow()
         }
         .profileScreen("Share radio")
-        .refreshable { shares = (try? await app.api.shares()) ?? shares }
-        .task { shares = (try? await app.api.shares()) ?? shares }
+        .refreshable { await loadShares() }
+        .task { await loadShares() }
         .sheet(item: $shareItem) { item in
             ActivityView(items: [item.url]).presentationDetents([.medium, .large])
         }
     }
 
+    private func loadShares() async {
+        guard !sharesLoading else { return }
+        sharesLoading = true
+        defer { sharesLoading = false }
+        let result = await loadResult { try await app.api.shares() }
+        guard !Task.isCancelled else { return }
+        if let value = try? result.get() {
+            shares = value
+            sharesLoaded = true
+        }
+        sharesIssue = result.loadIssue
+    }
+
     private func createShare() async throws {
         let created = try await app.api.createShare()
-        shares = (try? await app.api.shares()) ?? shares
+        await loadShares()
         if let raw = created.url {
             UIPasteboard.general.string = raw
             app.show("Ссылка скопирована")

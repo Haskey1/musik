@@ -75,11 +75,12 @@ struct RecapCoverFlight: Equatable {
 struct RecapCoverFlightView: View {
     let track: ListeningTrack
     let flight: RecapCoverFlight
+    @Environment(\.scenePhase) private var scene
 
     var body: some View {
         GeometryReader { geometry in
             let origin = geometry.frame(in: .named(RecapCoverLayout.coordinateSpace)).origin
-            TimelineView(.animation) { timeline in
+            TimelineView(.animation(minimumInterval: 1.0 / 60, paused: scene != .active)) { timeline in
                 let progress = flight.progress(at: timeline.date)
                 if progress < 1 {
                     let rect = flight.rect(at: timeline.date)
@@ -103,9 +104,10 @@ struct RecapCoverFlightView: View {
 
 struct RecapCoverHandoff: ViewModifier {
     let flight: RecapCoverFlight?
+    @Environment(\.scenePhase) private var scene
 
     func body(content: Content) -> some View {
-        TimelineView(.animation(paused: flight == nil)) { timeline in
+        TimelineView(.animation(minimumInterval: 1.0 / 60, paused: flight == nil || scene != .active)) { timeline in
             content.opacity(flight?.inlineOpacity(at: timeline.date) ?? 1)
         }
     }

@@ -150,7 +150,7 @@ JSON, кроме стрима, обложек, фото и `POST /api/library/up
 
 ```json
 {
-  "type": "track_start|progress|track_end|skip|like|dislike",
+  "type": "track_start|progress|track_end|playback_error|skip|like|dislike",
   "event_id": "стабильный id повтора, можно не присылать",
   "impression_id": "32 hex из current или queue",
   "client_id": "id браузера",
@@ -160,11 +160,20 @@ JSON, кроме стрима, обложек, фото и `POST /api/library/up
   "position_sec": 12.5,
   "duration_sec": 240,
   "listened_sec": 12.5,
-  "reason": "completed|skipped|next"
+  "reason": "completed|repeat|skipped|next"
 }
 ```
 
 Обязательны `type`, `track_id`, `session_id`. Новый клиент повторяет тот же `event_id` и возвращает `impression_id`. Клиент без них получает id от сервера; для старого события ищется единственный pending impression пары `(session_id, track_id)`. Несколько подходящих — `409 ambiguous_impression`. Повтор start, end или skip не двигает impression и `track_stats`. Лайк и дизлайк пишутся в `track_preferences` и кормят вкус. Ответ skip и track_end: `{ok, next, queue, maturity, signed_weight, session_id, …}`.
+
+При `current.playback_v2=true` или `next.playback_v2=true` доступны два варианта завершения. Передавай ID текущего показа и новый event_id. При повторной отправке сохраняй оба ID.
+
+- События воспроизведения для вытесненного показа игнорируются. Ответ может содержать `ignored: true` и `reason: "stale_playback"`. Запуск ещё не сыгранного показа из очереди радио допускается.
+- Если завершение пришло до `track_start`, связанный показ закрывается как abandoned без обучения. Запрос Repeat по-прежнему возвращает новый показ того же трека, а skip и обычный конец переходят к следующему.
+- `track_end` с `reason=repeat` закрывает прослушивание по фактически прослушанной доле и возвращает в `next` тот же трек с новым серверным impression_id. Позиция списка и очередь сохраняются. Следующий запуск требует нового track_start.
+- `playback_error` передаёт фактические секунды, закрывает показ как abandoned и возвращает следующий трек без сигнала вкуса. Ответ имеет форму track_end. Без признака поддержки эти варианты не отправляй.
+
+Для фиксированного списка /api/session/jump принимает абсолютный index из position без track_id. Если передать оба поля, приоритет имеет первое совпадение track_id. В радио выбирай track_id из очереди.
 
 ### Полка, избранное, рекомендации
 

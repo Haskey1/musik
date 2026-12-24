@@ -74,6 +74,29 @@ func TestListeningPeriodStats(t *testing.T) {
 	}
 }
 
+func TestLegacyPlaybackErrorSuppressesOnlyItsOwnFinish(t *testing.T) {
+	store, _ := openTestStore(t)
+	if _, err := store.DB.Exec(`INSERT INTO tracks(id,path,title,created_at,updated_at)
+		VALUES (1,'/one','One','2026-01-01','2026-01-01')`); err != nil {
+		t.Fatal(err)
+	}
+	for i, event := range []struct {
+		action  string
+		seconds float64
+	}{{"track_start", 0}, {"progress", 150}, {"playback_error", 170}, {"track_start", 0}, {"track_end", 180}} {
+		at := time.Date(2026, 11, 4, 0, i, 0, 0, time.UTC).Format(time.RFC3339)
+		if _, err := store.DB.Exec(`INSERT INTO listening_history(profile_id, track_id, ts, source, action, session_id, duration_sec, listened_sec)
+			VALUES (?,1,?,'manual',?,'legacy',180,?)`, store.ProfileID, at, event.action, event.seconds); err != nil {
+			t.Fatal(err)
+		}
+	}
+	from := time.Date(2026, 11, 4, 0, 0, 0, 0, time.UTC)
+	stats, err := store.ListeningPeriodStats(from, from.Add(time.Hour))
+	if err != nil || stats.Plays != 2 || stats.FinishRate != 0.5 || stats.ListenedSeconds != 350 {
+		t.Fatalf("stats=%+v, %v", stats, err)
+	}
+}
+
 func TestYearRecapStats(t *testing.T) {
 	s, _ := openTestStore(t)
 	_, err := s.DB.Exec(`INSERT INTO tracks(id,path,title,artist,created_at,updated_at) VALUES

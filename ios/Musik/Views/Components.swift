@@ -16,28 +16,16 @@ extension View {
     func withRoutes() -> some View {
         navigationDestination(for: Route.self) { route in
             switch route {
-            case .artist(let name): ArtistDetailView(artist: name).miniPlayerSpace()
-            case .album(let artist, let album): AlbumDetailView(artist: artist, album: album).miniPlayerSpace()
-            case .search: SearchView().miniPlayerSpace()
-            case .savedSearch: SearchView(savedOnly: true).miniPlayerSpace()
-            case .profile(let section): ProfileSectionView(section: section).miniPlayerSpace()
-            case .replacement(let id): TrackReplacementReview(trackID: id).miniPlayerSpace()
+            case .artist(let name): ArtistDetailView(artist: name)
+            case .album(let artist, let album): AlbumDetailView(artist: artist, album: album)
+            case .search: SearchView()
+            case .savedSearch: SearchView(savedOnly: true)
+            case .profile(let section): ProfileSectionView(section: section)
+            case .replacement(let id): TrackReplacementReview(trackID: id)
             }
         }
     }
 
-    /// Keeps the bottom of a scrolling screen clear of the floating mini player.
-    func miniPlayerSpace() -> some View { modifier(MiniPlayerSpace()) }
-}
-
-private struct MiniPlayerSpace: ViewModifier {
-    @EnvironmentObject var player: PlayerController
-
-    func body(content: Content) -> some View {
-        content.safeAreaInset(edge: .bottom, spacing: 0) {
-            Color.clear.frame(height: player.current == nil ? 0 : MiniPlayer.height)
-        }
-    }
 }
 
 // MARK: - Shelves
@@ -140,7 +128,7 @@ struct ArtistCard: View {
                     .frame(width: 112, height: 112)
                 Text(artist.artist).font(.subheadline.weight(.semibold)).lineLimit(1)
                 if let n = artist.tracks {
-                    Text("\(n) треков").font(.caption).foregroundStyle(Theme.muted)
+                    Text("\(n) \(tracksWord(n))").font(.caption).foregroundStyle(Theme.muted)
                 }
             }
             .frame(width: 116)
@@ -180,7 +168,7 @@ struct ArtistListRow: View {
                     .frame(width: 44, height: 44)
                 VStack(alignment: .leading) {
                     Text(artist.artist).lineLimit(1)
-                    Text("\(artist.tracks ?? 0) треков").font(.caption).foregroundStyle(Theme.muted)
+                    Text("\(artist.tracks ?? 0) \(tracksWord(artist.tracks ?? 0))").font(.caption).foregroundStyle(Theme.muted)
                 }
                 Spacer()
                 if app.favoriteArtists.contains(artist.artist) {
@@ -205,7 +193,7 @@ struct AlbumListRow: View {
                     .frame(width: 44, height: 44)
                 VStack(alignment: .leading) {
                     Text(album.album).lineLimit(1)
-                    Text([album.artist ?? "", "\(album.tracks ?? 0) треков", album.game == true ? "OST" : ""]
+                    Text([album.artist ?? "", "\(album.tracks ?? 0) \(tracksWord(album.tracks ?? 0))", album.game == true ? "OST" : ""]
                         .filter { !$0.isEmpty }.joined(separator: " · "))
                         .font(.caption).foregroundStyle(Theme.muted).lineLimit(1)
                 }
@@ -382,7 +370,7 @@ struct SaveButton: View {
             }
             .font(font)
             .frame(width: 30, height: 30)
-            .contentShape(Rectangle())
+            .tapTarget()
         }
         .buttonStyle(.plain)
         .accessibilityLabel(offline.isSaved(track.id) ? "Удалить с телефона" : "Сохранить")
@@ -393,20 +381,25 @@ struct SaveButton: View {
 
 struct ToastView: View {
     @EnvironmentObject var app: AppState
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        if let message = app.toast {
-            Text(message)
-                .font(.subheadline.weight(.semibold))
-                .multilineTextAlignment(.center)
-                .padding(.horizontal, 16).padding(.vertical, 10)
-                .background(.ultraThinMaterial, in: Capsule())
-                .overlay(Capsule().stroke(Theme.accent.opacity(0.35)))
-                .padding(.top, 8)
-                .padding(.horizontal, 24)
-                .transition(.move(edge: .top).combined(with: .opacity))
-                .onTapGesture { app.toast = nil }
+        Group {
+            if let message = app.toast {
+                Text(message)
+                    .font(.subheadline.weight(.semibold))
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 16).padding(.vertical, 10)
+                    .background(.ultraThinMaterial, in: Capsule())
+                    .overlay(Capsule().stroke(Theme.accent.opacity(0.35)))
+                    .padding(.top, 8)
+                    .padding(.horizontal, 24)
+                    .transition(reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
+                    .onTapGesture { app.toast = nil }
+            }
         }
+        .animation(reduceMotion ? .easeOut(duration: 0.15) : .spring(response: 0.3, dampingFraction: 0.91),
+                   value: app.toast)
     }
 }
 

@@ -3,6 +3,119 @@ import MediaPlayer
 import Network
 import UIKit
 
+enum RadioAnchor {
+    case track(Int)
+    case artist(String)
+    case album(String, artist: String?)
+
+    var body: [String: Any] {
+        switch self {
+        case .track(let id): return ["seed_track_id": id]
+        case .artist(let name): return ["seed_artist": name]
+        case .album(let title, let artist):
+            var fields: [String: Any] = ["seed_album": title]
+            if let artist { fields["seed_artist"] = artist }
+            return fields
+        }
+    }
+}
+
+enum QueueJump {
+    static func body(session: String, track: Int, index: Int, fixed: Bool,
+                     currentIndex: Int?, currentID: Int?) -> [String: Any]? {
+        guard index >= 0 else { return nil }
+        if fixed {
+            guard index != currentIndex else { return nil }
+            return ["session_id": session, "index": index]
+        }
+        guard track != currentID else { return nil }
+        return ["session_id": session, "index": index, "track_id": track]
+    }
+
+    static func canJumpOffline(_ tracks: [Track], current: Int, index: Int, id: Int) -> Bool {
+        tracks.indices.contains(index) && index != current && tracks[index].id == id
+    }
+}
+
+enum RepeatAction {
+    case advance, restartLocal, rewind, requestRepeat
+
+    static func atEnd(enabled: Bool, fading: Bool, offline: Bool, online: Bool, supported: Bool) -> Self {
+        guard enabled && !fading else { return .advance }
+        if offline { return .restartLocal }
+        return online && supported ? .requestRepeat : .rewind
+    }
+}
+
+struct PlaybackFailures {
+    private var lastGeneration: Int?
+    private var count = 0
+
+    func claimed(_ generation: Int) -> Bool { lastGeneration == generation }
+
+    mutating func claim(_ generation: Int) -> Bool {
+        guard lastGeneration != generation else { return false }
+        lastGeneration = generation
+        return true
+    }
+
+    mutating func shouldAdvance() -> Bool {
+        count += 1
+        return count <= 3
+    }
+
+    mutating func played() { count = 0 }
+}
+
+/// One logical listen, including stream reloads during failover.
+@MainActor
+final class PlaybackStartReport {
+    let sessionID: String
+    let impressionID: String?
+    let occurrence: Int
+    private let body: [String: Any]
+    private(set) var acknowledged = false
+    private(set) var inFlight: Task<Void, Never>?
+    private var rejected = false
+
+    init(sessionID: String, impressionID: String?, occurrence: Int, body: [String: Any]) {
+        self.sessionID = sessionID
+        self.impressionID = impressionID
+        self.occurrence = occurrence
+        self.body = body
+    }
+
+    func matches(sessionID: String?, impressionID: String?, occurrence: Int) -> Bool {
+        self.sessionID == sessionID && self.impressionID == impressionID && self.occurrence == occurrence
+    }
+
+    @discardableResult
+    func send(using send: @escaping @MainActor ([String: Any]) async throws -> EventResult) -> Task<Void, Never>? {
+        if acknowledged || rejected { return nil }
+        if let inFlight { return inFlight }
+        let task = Task { [weak self] in
+            guard let self else { return }
+            defer { self.inFlight = nil }
+            do {
+                try Task.checkCancellation()
+                let result = try await send(self.body)
+                try Task.checkCancellation()
+                if result.ignored == true {
+                    self.rejected = true
+                } else if result.sessionId == nil || result.sessionId == self.sessionID {
+                    self.acknowledged = true
+                }
+            } catch {
+                // Keep the original body and identifier for the next attempt.
+            }
+        }
+        inFlight = task
+        return task
+    }
+
+    func cancel() { inFlight?.cancel() }
+}
+
 /// Playback state machine mirroring the web client (app.js):
 /// start → stream (+auth) → track_start → progress every ~4 s → track_end | skip → next.
 /// Radio sessions have an endless `queue`; fixed lists (mixes, albums, `/api/play`)
@@ -19,6 +132,7 @@ final class PlayerController: ObservableObject {
     @Published private(set) var maturity: String?
     @Published private(set) var isPlaying = false
     @Published private(set) var isBuffering = false
+    @Published private(set) var trackOccurrence = 0
     @Published private(set) var repeatTrack = false
     /// Position and duration change twice a second; they live in `clock` so that only the
     /// seek bar, the mini player's progress line and lyrics redraw — not every list row.
@@ -56,11 +170,13 @@ final class PlayerController: ObservableObject {
     private var requestSeq = 0
     private var advancingRequest: Int?
     private var pendingTrackEnd: Int?
-    private var startSent = false
+    private var pendingFailure: (generation: Int, error: Error?)?
+    private var hasStartedPlayback = false
+    private var startReport: PlaybackStartReport?
     private var listened: Double = 0
     private var lastPos: Double = 0
     private var lastProgressAt = Date.distantPast
-    private var failStreak = 0
+    private var failures = PlaybackFailures()
     private var seeking = false
     private var seekSeq = 0
     private var playingLocalFile = false
@@ -76,6 +192,17 @@ final class PlayerController: ObservableObject {
     private var itemNotifications: [NSObjectProtocol] = []
     private var artworkTask: Task<Void, Never>?
     private var nowPlayingArtwork: MPMediaItemArtwork?
+    private var preparing: Task<Void, Never>?
+    private var pendingItem: AVPlayerItem?
+    private var loadedAt: TimeInterval = 0
+    private var ratingPending = false
+    private var streamBase = ""
+    private var wantsPlayback = false
+    private var pausedRequest: Int?
+    private var interruptionGeneration: Int?
+    private var routeObserver: NSObjectProtocol?
+    private var remoteTargets: [(MPRemoteCommand, Any)] = []
+    private(set) var routeEpoch = 0
     private var interruptionObserver: NSObjectProtocol?
 
     // Offline playback: a local list played without server events.
@@ -88,6 +215,7 @@ final class PlayerController: ObservableObject {
     private var interruptedRadioSession: String?
     private var offlineHeard: Set<Int> = []
     private var waitingForNetwork = false
+    private var resumeWhenReachable = false
     /// While playing saved tracks because the server was gone: the server answers again,
     /// so the next track boundary switches back to online radio.
     private var serverReachable = false
@@ -112,8 +240,11 @@ final class PlayerController: ObservableObject {
     // MARK: - Starting playback
 
     func startRadio(seed: Int? = nil, mood: String? = nil) {
-        var body: [String: Any] = [:]
-        if let seed { body["seed_track_id"] = seed }
+        startRadio(anchor: seed.map(RadioAnchor.track), mood: mood)
+    }
+
+    func startRadio(anchor: RadioAnchor?, mood: String? = nil) {
+        var body = anchor?.body ?? [:]
         start {
             if let mood {
                 let context = try await self.api.moodContext(named: mood)
@@ -187,14 +318,16 @@ final class PlayerController: ObservableObject {
     /// Jump inside the current list / radio queue.
     func jump(trackId: Int, index: Int) {
         if offlineMode {
-            guard offlineList.indices.contains(index), offlineList[index].id == trackId,
-                  index != offlineIndex, offline.playableURL(trackId) != nil else { return }
+            guard QueueJump.canJumpOffline(offlineList, current: offlineIndex, index: index, id: trackId),
+                  offline.playableURL(trackId) != nil else { return }
             loadOffline(at: index)
             return
         }
-        guard let sid = sessionId, trackId != current?.id else { return }
+        guard let sid = sessionId,
+              let body = QueueJump.body(session: sid, track: trackId, index: index, fixed: fixed,
+                                        currentIndex: playlistPosition, currentID: current?.id) else { return }
         start {
-            try await self.api.post("/api/session/jump", ["session_id": sid, "index": index, "track_id": trackId])
+            try await self.api.post("/api/session/jump", body)
         }
     }
 
@@ -233,8 +366,6 @@ final class PlayerController: ObservableObject {
         } catch {}
     }
 
-    private var startReport: Task<Void, Never>?
-
     private func apply(_ p: PlayPayload, autoplay: Bool) {
         guard let cur = p.current else {
             if autoplay { app?.show("Здесь пока нечего играть") }
@@ -259,23 +390,66 @@ final class PlayerController: ObservableObject {
     }
 
     private func setSession(_ id: String) {
+        if sessionId != id {
+            startReport?.cancel()
+            startReport = nil
+        }
         sessionId = id
         settings.sessionId = id
     }
 
     // MARK: - Transport
 
+    @discardableResult
+    func userTogglePlayback() -> Bool {
+        guard current != nil, wantsPlayback || !busy else { return false }
+        if !wantsPlayback {
+            if waitingForNetwork && !(networkUp && serverReachable) { return false }
+            if !networkUp, !playingLocalFile, pendingItem == nil, player.currentItem == nil { return false }
+        }
+        togglePlay()
+        Haptics.press()
+        return true
+    }
+
+    @discardableResult
+    func userNavigate(previous: Bool, requiresDestination: Bool = false) -> Bool {
+        guard current != nil, !busy else { return false }
+        let available = canNavigate(previous: previous)
+        guard available || !requiresDestination else { return false }
+        if previous { back() } else { skip() }
+        if available { Haptics.tap() }
+        return available
+    }
+
+    @discardableResult
+    func userSeek(to seconds: Double) -> Bool {
+        guard !busy, !seeking, current != nil, pendingItem == nil, duration > 0,
+              seconds.isFinite, player.currentItem?.status == .readyToPlay else { return false }
+        seek(to: seconds)
+        Haptics.tap()
+        return true
+    }
+
     func togglePlay() {
-        if isPlaying {
-            stopFadeNow()
-            player.pause()
+        if isPlaying || wantsPlayback {
+            pause()
         } else {
             resume()
         }
     }
 
     func resume() {
+        pausedRequest = nil
+        if pendingItem != nil {
+            wantsPlayback = true
+            isPlaying = true
+            isBuffering = true
+            updateNowPlaying()
+            return
+        }
         if waitingForNetwork {
+            resumeWhenReachable = true
             offlineStep(+1)
             return
         }
@@ -285,16 +459,26 @@ final class PlayerController: ObservableObject {
                 offlineStep(+1)
                 return
             }
-            load(track, autoplay: true)
+            load(track, autoplay: true, continuing: hasStartedPlayback)
             return
         }
+        wantsPlayback = true
         activateAudioSession()
         player.play()
-        if !startSent { sendStart(track) }
+        sendStart(track)
     }
 
     func pause() {
+        clock.isAdvancing = false
+        resumeWhenReachable = false
+        interruptionGeneration = nil
+        wantsPlayback = false
+        if busy { pausedRequest = requestSeq }
+        isPlaying = false
+        isBuffering = false
+        stallTask?.cancel()
         stopFadeNow()
+        updateNowPlaying()
         player.pause()
     }
 
@@ -307,12 +491,20 @@ final class PlayerController: ObservableObject {
     }
 
     private func seek(to seconds: Double, playAfterSeeking: Bool) {
+        guard seconds.isFinite else { return }
+        if pendingItem != nil {
+            player.pause()
+            position = max(0, duration > 0 ? min(seconds, duration - 0.25) : seconds)
+            lastPos = position
+            return
+        }
         guard player.currentItem != nil else { return }
         stopFadeNow()
         let target = max(0, duration > 0 ? min(seconds, duration - 0.25) : seconds)
         seekSeq += 1
         let seekID = seekSeq
         seeking = true
+        clock.isAdvancing = false
         position = target
         lastPos = target
         player.seek(to: CMTime(seconds: target, preferredTimescale: 600),
@@ -321,7 +513,8 @@ final class PlayerController: ObservableObject {
                 guard let self, self.seekSeq == seekID else { return }
                 self.seeking = false
                 self.lastPos = self.player.currentTime().seconds
-                if finished, playAfterSeeking { self.player.play() }
+                self.clock.isAdvancing = self.networkUp && self.player.timeControlStatus == .playing
+                if finished, playAfterSeeking, self.wantsPlayback { self.player.play() }
                 self.updateNowPlaying()
             }
         }
@@ -355,6 +548,14 @@ final class PlayerController: ObservableObject {
     private func finish(_ req: Int) {
         guard req == requestSeq else { return }
         busy = false
+        if let failure = pendingFailure {
+            pendingFailure = nil
+            if failure.generation == generation {
+                pendingTrackEnd = nil
+                playbackFailed(gen: generation, error: failure.error)
+                return
+            }
+        }
         if let gen = pendingTrackEnd {
             pendingTrackEnd = nil
             trackFinished(gen: gen)
@@ -382,36 +583,47 @@ final class PlayerController: ObservableObject {
     }
 
     private func trackFinished(gen: Int) {
-        guard gen == generation, current != nil else { return }
-        if repeatTrack, !crossfadeArmed {
-            seek(to: 0, playAfterSeeking: true)
-            return
-        }
-        if offlineMode {
-            offlineStep(+1)
-            return
-        }
+        guard gen == generation, let track = current, wantsPlayback, !seeking, !failures.claimed(gen) else { return }
         if busy {
             if advancingRequest != requestSeq { pendingTrackEnd = gen }
             return
         }
-        finishTrack(event: "track_end", reason: "completed")
+        switch RepeatAction.atEnd(enabled: repeatTrack, fading: crossfadeArmed, offline: offlineMode,
+                                  online: networkUp, supported: track.playbackV2 == true) {
+        case .restartLocal:
+            loadOffline(at: offlineIndex)
+        case .rewind:
+            // No new impression is available. Keep the existing server lifecycle.
+            seek(to: 0, playAfterSeeking: true)
+        case .requestRepeat:
+            finishTrack(event: "track_end", reason: "repeat")
+        case .advance:
+            if offlineMode { offlineStep(+1) }
+            else { finishTrack(event: "track_end", reason: "completed") }
+        }
     }
 
-    private func finishTrack(event: String, reason: String) {
+    private func finishTrack(event: String, reason: String? = nil) {
         guard !busy, let track = current, let body = eventBody(event, track: track, reason: reason) else { return }
         if !networkUp {
             enterOfflineFallback()
             return
         }
-        let report = startReport
+        let report = activeStartReport
+        let gen = generation
         let req = nextRequest()
         advancingRequest = req
         // While online, the outcome determines the server's next track and impression.
         // If a cached track is ready, spend less time waiting before falling back to it.
         let cachedNext = upcomingTracks(1).first.map { offline.playableURL($0.id) != nil } ?? false
         let timeout: TimeInterval = cachedNext ? 3 : Self.eventTimeout
-        if event == "skip" { player.pause() }
+        if event == "skip" || event == "playback_error" {
+            if pendingItem != nil {
+                cancelPreparation()
+                player.replaceCurrentItem(with: nil)
+            }
+            player.pause()
+        }
         Task {
             defer {
                 if self.advancingRequest == req { self.advancingRequest = nil }
@@ -419,18 +631,28 @@ final class PlayerController: ObservableObject {
                 self.finish(req)
             }
             do {
-                await report?.value
-                guard req == self.requestSeq else { return }
+                await report?.inFlight?.value
+                guard req == self.requestSeq, gen == self.generation else { return }
+                if let report, report === self.activeStartReport, !report.acknowledged {
+                    await self.sendStartReport(report, timeout: timeout)?.value
+                }
+                guard req == self.requestSeq, gen == self.generation else { return }
                 let res = try await self.sendEvent(body, retry: true, timeout: timeout)
-                guard req == self.requestSeq else { return }
+                guard req == self.requestSeq, gen == self.generation else { return }
+                if res.ignored == true, res.next?.impressionId == track.impressionId,
+                   track.impressionId != nil {
+                    // A retry after the last row must not reopen an already closed item.
+                    self.pause()
+                    return
+                }
                 self.advance(with: res)
             } catch {
-                guard req == self.requestSeq else { return }
+                guard req == self.requestSeq, gen == self.generation else { return }
                 if Self.serverUnavailable(error) {
                     self.enterOfflineFallback()
                 } else {
                     self.app?.show(error)
-                    if event == "skip" { self.player.play() }
+                    if event == "skip", self.wantsPlayback { self.resume() }
                 }
             }
         }
@@ -444,7 +666,7 @@ final class PlayerController: ObservableObject {
         if let next = res.next {
             load(next, autoplay: true)
         } else if res.ended == true {
-            player.pause()
+            pause()
             app?.show("Конец плейлиста")
         }
     }
@@ -471,11 +693,15 @@ final class PlayerController: ObservableObject {
     }
 
     /// ♥ = favorite toggle; a fresh heart also sends a `like` event (as the web UI does).
-    func like() {
-        guard let track = current, let app else { return }
+    @discardableResult
+    func like(onResult: ((Bool?) -> Void)? = nil) -> Bool {
+        guard let track = current, let app, !ratingPending else { return false }
+        ratingPending = true
         let gen = generation
         Task {
+            defer { self.ratingPending = false }
             let liked = await app.toggleFavoriteTrack(track.id, track: track)
+            onResult?(liked)
             self.updateFeedbackCommands()
             if liked == true, gen == self.generation,
                let res = try? await self.postEvent("like", track: track), gen == self.generation, !self.busy {
@@ -483,6 +709,7 @@ final class PlayerController: ObservableObject {
                 self.schedulePrefetch()
             }
         }
+        return true
     }
 
     /// From the lock screen or the car: a dislike also moves on to the next track.
@@ -494,7 +721,10 @@ final class PlayerController: ObservableObject {
         }
         let gen = generation
         let req = requestSeq
+        guard !ratingPending else { return }
+        ratingPending = true
         Task {
+            defer { self.ratingPending = false }
             let res = try? await self.postEvent("dislike", track: track)
             guard gen == self.generation, req == self.requestSeq else { return }
             if let res {
@@ -589,17 +819,17 @@ final class PlayerController: ObservableObject {
             item = AVPlayerItem(url: local)
         } else {
             guard !offlineMode, let url = api.streamURL(for: track) else { return }
-            var options: [String: Any] = [:]
-            let headers = api.authHeaders()
-            if !headers.isEmpty { options["AVURLAssetHTTPHeaderFieldsKey"] = headers }
-            let cookies = api.cookies(for: url)
-            if !cookies.isEmpty { options[AVURLAssetHTTPCookiesKey] = cookies }
-            item = AVPlayerItem(asset: AVURLAsset(url: url, options: options))
+            guard let stream = try? api.mediaItem(for: url) else { return }
+            streamBase = settings.baseURL
+            item = stream
         }
-        let fadeLength = armedFadeLength(autoplay: autoplay)
+        cancelPreparation()
+        wantsPlayback = autoplay && pausedRequest != requestSeq
+        let fadeLength = armedFadeLength(autoplay: wantsPlayback)
         crossfadeArmed = false
         if fadeLength == nil { stopFadeNow() }
         stallTask?.cancel()
+        clock.isAdvancing = false
         generation += 1
         seekSeq += 1
         seeking = false
@@ -608,10 +838,16 @@ final class PlayerController: ObservableObject {
         let meter = PlaybackAudioMeter()
         audioMeter = meter
         current = track
+        if !continuing {
+            trackOccurrence += 1
+            routeEpoch += 1
+            loadedAt = ProcessInfo.processInfo.systemUptime
+        }
         let resumeAt = continuing ? position : 0
         if !continuing {
             disliked = false
-            startSent = false
+            hasStartedPlayback = false
+            startReport?.cancel()
             startReport = nil
             listened = 0
         }
@@ -620,31 +856,73 @@ final class PlayerController: ObservableObject {
         lastPos = resumeAt
         lastProgressAt = Date()
 
-        Equalizer.attach(to: item, meter: meter)
-        observe(item, gen: gen)
-        if let fadeLength {
-            startCrossfade(into: item, length: fadeLength)
-        } else {
-            player.replaceCurrentItem(with: item)
+        if fadeLength == nil {
+            player.pause()
+            player.replaceCurrentItem(with: nil)
         }
-        if resumeAt > 0 { seek(to: resumeAt) }
+        pendingItem = item
+        isBuffering = wantsPlayback
+        isPlaying = wantsPlayback
         schedulePrefetch()
-
         nowPlayingArtwork = nil
         updateNowPlaying()
         loadNowPlayingArtwork(for: track)
-
-        if autoplay {
-            activateAudioSession()
-            player.play()
-            if !startSent { sendStart(track) }
+        preparing = Task { [weak self] in
+            await Equalizer.attach(to: item, meter: meter)
+            guard !Task.isCancelled, let self, self.generation == gen, self.pendingItem === item else { return }
+            self.pendingItem = nil
+            self.preparing = nil
+            self.observe(item, gen: gen)
+            if let fadeLength, self.wantsPlayback, self.player.timeControlStatus == .playing {
+                self.startCrossfade(into: item, length: fadeLength)
+            } else {
+                self.player.replaceCurrentItem(with: item)
+            }
+            if self.position > 0 { self.seek(to: self.position) }
+            self.isBuffering = false
+            if self.wantsPlayback {
+                self.activateAudioSession()
+                self.player.play()
+                self.sendStart(track)
+            } else {
+                self.player.pause()
+            }
         }
     }
 
+    private func cancelPreparation() {
+        preparing?.cancel()
+        preparing = nil
+        (pendingItem as? MediaItem)?.stream.invalidate()
+        pendingItem?.asset.cancelLoading()
+        pendingItem = nil
+    }
+
     private func sendStart(_ track: Track) {
-        startSent = true
-        guard let body = eventBody("track_start", track: track) else { return }
-        startReport = Task { _ = try? await self.sendEvent(body, retry: true, timeout: Self.eventTimeout) }
+        hasStartedPlayback = true
+        if activeStartReport == nil, let sessionId, let body = eventBody("track_start", track: track) {
+            startReport?.cancel()
+            startReport = PlaybackStartReport(sessionID: sessionId, impressionID: track.impressionId,
+                                              occurrence: trackOccurrence, body: body)
+        }
+        if let report = activeStartReport {
+            _ = sendStartReport(report, timeout: Self.eventTimeout)
+        }
+    }
+
+    private var activeStartReport: PlaybackStartReport? {
+        guard !offlineMode, let track = current, let report = startReport,
+              report.matches(sessionID: sessionId, impressionID: track.impressionId,
+                             occurrence: trackOccurrence) else { return nil }
+        return report
+    }
+
+    private func sendStartReport(_ report: PlaybackStartReport, timeout: TimeInterval) -> Task<Void, Never>? {
+        guard networkUp else { return nil }
+        return report.send { [weak self] body in
+            guard let self else { throw CancellationError() }
+            return try await self.sendEvent(body, retry: true, timeout: timeout)
+        }
     }
 
     private func observe(_ item: AVPlayerItem, gen: Int) {
@@ -658,14 +936,13 @@ final class PlayerController: ObservableObject {
                 Task { @MainActor in self?.playbackFailed(gen: gen, error: error) }
             },
         ]
-        itemObservation = item.observe(\.status, options: [.new]) { [weak self] item, _ in
+        itemObservation = item.observe(\.status, options: [.initial, .new]) { [weak self] item, _ in
             let status = item.status
             let error = item.error
             Task { @MainActor in
-                guard let self, gen == self.generation else { return }
+                guard let self, gen == self.generation, self.player.currentItem === item else { return }
                 switch status {
                 case .readyToPlay:
-                    self.failStreak = 0
                     let d = item.duration.seconds
                     if d.isFinite, d > 0 { self.duration = d }
                     self.updateNowPlaying()
@@ -680,38 +957,86 @@ final class PlayerController: ObservableObject {
 
     private func playbackFailed(gen: Int, error: Error?) {
         guard gen == generation, let track = current else { return }
-        if !offlineMode, !playingLocalFile, networkUp, Self.isNetworkError(error), api.switchToFallback() {
+        if busy {
+            if advancingRequest != requestSeq { pendingFailure = (gen, error) }
+            return
+        }
+        guard failures.claim(gen) else { return }
+        guard wantsPlayback else { return }
+        let recovery = streamFailure(error).recovery(local: offlineMode || playingLocalFile, online: networkUp) {
+            api.switchToFallback(after: streamBase)
+        }
+        switch recovery {
+        case .stop:
+            pause()
+            app?.show("Сервер отклонил запрос аудио")
+            return
+        case .retryFallback:
             app?.show("Основной сервер недоступен — переключаюсь на резервный")
             load(track, autoplay: true, continuing: true)
             return
-        }
-        if !offlineMode, !playingLocalFile, !networkUp || Self.isNetworkError(error) {
+        case .offline:
             enterOfflineFallback()
             return
+        case .advance:
+            break
         }
-        failStreak += 1
         app?.show("Не удалось воспроизвести «\(track.displayTitle)»")
         // Unsupported codec or a missing file: move on, but don't spin through a broken library.
-        if offlineMode, failStreak <= 3 {
+        player.pause()
+        crossfadeArmed = false
+        stopFadeNow()
+        guard failures.shouldAdvance() else { pause(); return }
+        if offlineMode {
             offlineStep(+1)
-        } else if !offlineMode, failStreak <= 3 {
-            skip()
-        } else {
-            player.pause()
+        } else if track.playbackV2 == true {
+            finishTrack(event: "playback_error")
+        } else if fixed, let pos = playlistPosition,
+                  let next = playlist.first(where: { ($0.position ?? -1) > pos }),
+                  let index = next.position {
+            jump(trackId: next.id, index: index)
+        } else if !fixed, let next = queue.first {
+            jump(trackId: next.trackId, index: 0)
         }
     }
 
     private func observePlayer() {
         attachObservers(to: player)
-        interruptionObserver = NotificationCenter.default.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] note in
-            guard let info = note.userInfo,
-                  let raw = info[AVAudioSessionInterruptionTypeKey] as? UInt,
-                  AVAudioSession.InterruptionType(rawValue: raw) == .ended,
-                  let optRaw = info[AVAudioSessionInterruptionOptionKey] as? UInt,
-                  AVAudioSession.InterruptionOptions(rawValue: optRaw).contains(.shouldResume)
-            else { return }
-            Task { @MainActor in self?.resume() }
+        let center = NotificationCenter.default
+        interruptionObserver = center.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] note in
+            guard let raw = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
+                  let type = AVAudioSession.InterruptionType(rawValue: raw) else { return }
+            let options = AVAudioSession.InterruptionOptions(rawValue: note.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0)
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                if type == .began {
+                    let resume = self.wantsPlayback || self.interruptionGeneration != nil
+                    self.pause()
+                    self.interruptionGeneration = resume ? self.generation : nil
+                    self.silenceAuxiliary()
+                } else {
+                    let resume = self.interruptionGeneration == self.generation
+                    self.interruptionGeneration = nil
+                    if resume && options.contains(.shouldResume) { self.resume() }
+                }
+            }
         }
+        routeObserver = center.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main) { [weak self] note in
+            guard let raw = note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt,
+                  let reason = AVAudioSession.RouteChangeReason(rawValue: raw) else { return }
+            let previous = note.userInfo?[AVAudioSessionRouteChangePreviousRouteKey] as? AVAudioSessionRouteDescription
+            MainActor.assumeIsolated {
+                guard let self, AudioSessionUse.shouldPause(reason: reason, previous: previous?.outputs.map(\.portType) ?? [],
+                    current: AVAudioSession.sharedInstance().currentRoute.outputs.map(\.portType)) else { return }
+                self.pause()
+                self.silenceAuxiliary()
+            }
+        }
+    }
+
+    private func silenceAuxiliary() {
+        routeEpoch += 1
+        NotificationCenter.default.post(name: AudioSessionUse.silence, object: nil)
     }
 
     private func attachObservers(to p: AVPlayer) {
@@ -719,7 +1044,7 @@ final class PlayerController: ObservableObject {
             let seconds = time.seconds
             let item = p?.currentItem
             Task { @MainActor in
-                guard let self, self.player === p, self.player.currentItem === item else { return }
+                guard let self, self.pendingItem == nil, item != nil, self.player === p, self.player.currentItem === item else { return }
                 self.tick(seconds)
             }
         }
@@ -727,8 +1052,9 @@ final class PlayerController: ObservableObject {
         statusObservation = p.observe(\.timeControlStatus, options: [.initial, .new]) { [weak self] player, _ in
             let status = player.timeControlStatus
             Task { @MainActor in
-                guard let self, self.player === player, player.timeControlStatus == status else { return }
+                guard let self, self.pendingItem == nil, self.player === player, player.timeControlStatus == status else { return }
                 let playing = status != .paused
+                self.clock.isAdvancing = status == .playing && self.networkUp && !self.seeking
                 if status == .playing, let id = self.current?.id, !self.recentStarts.contains(id) {
                     self.recentStarts = Array(self.recentStarts.suffix(2047)) + [id]
                     UserDefaults.standard.set(self.recentStarts, forKey: "recentStarts")
@@ -803,6 +1129,11 @@ final class PlayerController: ObservableObject {
 
     /// Equal-power curves. The outgoing track keeps full volume until the new one is
     /// really playing, so a slow stream gives a plain cut, not silence.
+    nonisolated static func fadeVolumes(_ fraction: Double) -> (out: Float, incoming: Float) {
+        let t = min(1, max(0, fraction))
+        return (Float(cos(t * .pi / 2)), Float(sin(t * .pi / 2)))
+    }
+
     private func runFade(out: AVPlayer, into incoming: AVPlayer, length: Double) async {
         var waited = 0.0
         while incoming.timeControlStatus != .playing, waited < 4 {
@@ -810,11 +1141,13 @@ final class PlayerController: ObservableObject {
             waited += 0.05
             if Task.isCancelled { return }
         }
-        let started = Date()
+        guard incoming.timeControlStatus == .playing else { stopFadeNow(); return }
+        let started = ProcessInfo.processInfo.systemUptime
         while !Task.isCancelled {
-            let t = min(1, Date().timeIntervalSince(started) / max(length, 0.1))
-            out.volume = Float(cos(t * .pi / 2))
-            incoming.volume = Float(sin(t * .pi / 2))
+            let t = min(1, (ProcessInfo.processInfo.systemUptime - started) / max(length, 0.1))
+            let volumes = Self.fadeVolumes(t)
+            out.volume = volumes.out
+            incoming.volume = volumes.incoming
             if t >= 1 { break }
             try? await Task.sleep(nanoseconds: 33_000_000)
         }
@@ -837,20 +1170,23 @@ final class PlayerController: ObservableObject {
     private func tick(_ seconds: Double) {
         guard !seeking, current != nil, seconds.isFinite else { return }
         if seconds > lastPos, seconds - lastPos < 5 { listened += seconds - lastPos }
+        if listened >= 5 { failures.played() }
         lastPos = seconds
         position = seconds
         if let d = player.currentItem?.duration.seconds, d.isFinite, d > 0, abs(d - duration) > 0.5 {
             duration = d
             updateNowPlaying()
         }
-        if isPlaying, startSent, !busy, Date().timeIntervalSince(lastProgressAt) >= 4,
+        if isPlaying, !busy, Date().timeIntervalSince(lastProgressAt) >= 4,
+           let report = activeStartReport,
            let body = eventBody("progress") {
             lastProgressAt = Date()
-            let report = startReport
             let gen = generation
             Task {
-                await report?.value
-                guard gen == self.generation, !self.offlineMode, !self.busy else { return }
+                guard report === self.activeStartReport, !self.busy else { return }
+                await self.sendStartReport(report, timeout: Self.eventTimeout)?.value
+                guard report.acknowledged, report === self.activeStartReport,
+                      gen == self.generation, !self.busy else { return }
                 _ = try? await self.sendEvent(body, timeout: Self.eventTimeout)
             }
         }
@@ -863,6 +1199,15 @@ final class PlayerController: ObservableObject {
     }
 
     func stop(clearSession: Bool) {
+        clock.isAdvancing = false
+        cancelPreparation()
+        interruptionGeneration = nil
+        silenceAuxiliary()
+        wantsPlayback = false
+        isPlaying = false
+        isBuffering = false
+        pendingFailure = nil
+        stallTask?.cancel()
         clearRecentStarts()
         crossfadeArmed = false
         stopFadeNow()
@@ -892,6 +1237,7 @@ final class PlayerController: ObservableObject {
             settings.sessionId = nil
         }
         MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+        AudioSessionUse.mainStopped()
     }
 
     // MARK: - Events
@@ -925,13 +1271,13 @@ final class PlayerController: ObservableObject {
                            timeout: TimeInterval? = nil) async throws -> EventResult {
         let data: Data
         let started = Date()
+        let isRepeat = body["type"] as? String == "track_end" && body["reason"] as? String == "repeat"
         do {
             data = try await api.send("POST", "/api/events", body: body, timeout: timeout)
-        } catch let e as APIError where retry && e.status == 0 && Date().timeIntervalSince(started) < 3 {
-            // A quick failure (dropped connection) is worth one more try — same event_id,
-            // the server deduplicates. A slow one is not: that is a bad network, and
-            // waiting longer only means silence.
-            _ = e
+        } catch let e as APIError where retry && e.status == 0 && networkUp &&
+            (isRepeat || Date().timeIntervalSince(started) < 3) {
+            // Repeat can recover its committed occurrence even after a timeout.
+            // Resend the exact body so the server can deduplicate it.
             try await Task.sleep(nanoseconds: 500_000_000)
             data = try await api.send("POST", "/api/events", body: body, timeout: timeout)
         }
@@ -972,9 +1318,12 @@ final class PlayerController: ObservableObject {
     }
 
     private func startOffline(_ list: [Track], at index: Int, fallback: Bool, name: String) {
+        cancelPreparation()
+        let keepPaused = fallback && pausedRequest == requestSeq
         if !fallback { leaveOffline() }
         stallTask?.cancel()
         requestSeq += 1
+        if keepPaused { pausedRequest = requestSeq }
         busy = false
         pendingTrackEnd = nil
         offlineMode = true
@@ -995,6 +1344,7 @@ final class PlayerController: ObservableObject {
             seekSeq += 1
             seeking = false
             waitingForNetwork = true
+            resumeWhenReachable = !keepPaused
         }
         if fallback { startProbe() }
     }
@@ -1038,8 +1388,10 @@ final class PlayerController: ObservableObject {
             playlist = offlineList
             loadOffline(at: 0)
         } else if delta > 0 {
-            player.pause()
+            let shouldReturn = wantsPlayback || resumeWhenReachable
+            pause()
             waitingForNetwork = offlineFallback
+            resumeWhenReachable = offlineFallback && shouldReturn
             app?.show("Конец списка")
         }
     }
@@ -1102,13 +1454,14 @@ final class PlayerController: ObservableObject {
     /// alone: Wi-Fi can be "up" while the server is out of reach, and the other way round.
     private func startProbe(waitBeforeChecking: Bool = false) {
         probeTask?.cancel()
-        probeTask = Task {
+        probeTask = Task { [weak self] in
             if waitBeforeChecking { try? await Task.sleep(nanoseconds: 15_000_000_000) }
-            while !Task.isCancelled && self.offlineFallback && !self.serverReachable {
+            while !Task.isCancelled {
+                guard let self, self.offlineFallback, !self.serverReachable else { return }
                 if self.networkUp, await self.api.ping() {
                     guard !Task.isCancelled, self.offlineFallback, self.networkUp else { return }
                     self.serverReachable = true
-                    if self.waitingForNetwork, !self.busy {
+                    if self.waitingForNetwork, self.resumeWhenReachable, !self.busy {
                         self.returnOnline()
                     } else {
                         self.app?.show("Связь есть — после этого трека включу онлайн-радио")
@@ -1153,7 +1506,12 @@ final class PlayerController: ObservableObject {
             }
             try? await Task.sleep(nanoseconds: 4_000_000_000)
             guard !Task.isCancelled, gen == self.generation, self.isBuffering, !self.offlineMode else { return }
-            if let track = self.current, self.api.switchToFallback() {
+            guard self.wantsPlayback, !self.busy else { return }
+            let failure = self.streamFailure(nil)
+            if failure == .rejected { self.pause(); return }
+            // Buffering alone can also mean a slow decoder or a large seek.
+            if failure != .unavailable { return }
+            if let track = self.current, self.api.switchToFallback(after: self.streamBase) {
                 self.app?.show("Основной сервер не отвечает — переключаюсь на резервный")
                 self.load(track, autoplay: true, continuing: true)
                 return
@@ -1173,6 +1531,7 @@ final class PlayerController: ObservableObject {
     private func networkChanged(_ up: Bool) {
         guard up != networkUp else { return }
         networkUp = up
+        clock.isAdvancing = up && !seeking && player.timeControlStatus == .playing
         if up {
             schedulePrefetch()
             if offlineFallback { startProbe() }
@@ -1192,10 +1551,15 @@ final class PlayerController: ObservableObject {
         return (error.status == 0 && error.code == "network") || error.status >= 500
     }
 
-    nonisolated private static func isNetworkError(_ error: Error?) -> Bool {
-        guard let error else { return false }
-        if error is URLError { return true }
-        return (error as NSError).domain == NSURLErrorDomain
+    nonisolated static func isNetworkError(_ error: Error?) -> Bool {
+        StreamFailure.classify(error) == .unavailable
+    }
+
+    private func streamFailure(_ error: Error?) -> StreamFailure {
+        let item = player.currentItem
+        let code = item?.errorLog()?.events.last?.errorStatusCode
+        let stream = (item as? MediaItem)?.stream
+        return StreamFailure.classify(stream?.networkFailure ?? error ?? item?.error, http: stream?.httpFailure, log: code)
     }
 
     // MARK: - System integration
@@ -1205,51 +1569,98 @@ final class PlayerController: ObservableObject {
     }
 
     private func activateAudioSession() {
-        try? AVAudioSession.sharedInstance().setActive(true)
+        AudioSessionUse.mainStarted()
     }
 
     private func configureRemoteCommands() {
+        guard remoteTargets.isEmpty else { return }
         let c = MPRemoteCommandCenter.shared()
-        c.playCommand.addTarget { [weak self] _ in
-            self?.resume()
-            return .success
-        }
-        c.pauseCommand.addTarget { [weak self] _ in
-            self?.pause()
-            return .success
-        }
-        c.togglePlayPauseCommand.addTarget { [weak self] _ in
-            self?.togglePlay()
-            return .success
-        }
-        c.nextTrackCommand.addTarget { [weak self] _ in
-            self?.skip()
-            return .success
-        }
-        c.previousTrackCommand.addTarget { [weak self] _ in
-            self?.back()
-            return .success
-        }
-        c.changePlaybackPositionCommand.addTarget { [weak self] event in
-            guard let e = event as? MPChangePlaybackPositionCommandEvent else { return .commandFailed }
-            self?.seek(to: e.positionTime)
-            return .success
+        let commands: [(MPRemoteCommand, TransportAction)] = [
+            (c.playCommand, .play), (c.pauseCommand, .pause), (c.togglePlayPauseCommand, .toggle),
+            (c.nextTrackCommand, .next), (c.previousTrackCommand, .previous),
+            (c.changePlaybackPositionCommand, .seek), (c.likeCommand, .like), (c.dislikeCommand, .dislike)
+        ]
+        for (command, action) in commands {
+            remoteTargets.append((command, register(command, action)))
         }
         c.skipForwardCommand.isEnabled = false
         c.skipBackwardCommand.isEnabled = false
-        // Like / dislike outside the app: lock screen, Control Center, CarPlay «Now Playing».
         c.likeCommand.localizedTitle = "Нравится"
         c.likeCommand.localizedShortTitle = "Нравится"
-        c.likeCommand.addTarget { [weak self] _ in
-            self?.like()
-            return .success
-        }
         c.dislikeCommand.localizedTitle = "Не нравится, дальше"
         c.dislikeCommand.localizedShortTitle = "Не нравится"
-        c.dislikeCommand.addTarget { [weak self] _ in
-            self?.dislikeAndSkip()
-            return .success
+    }
+
+    nonisolated private func register(_ command: MPRemoteCommand, _ action: TransportAction) -> Any {
+        command.addTarget { [weak self] event in
+            let time = (event as? MPChangePlaybackPositionCommandEvent)?.positionTime
+            let timestamp = event.timestamp
+            let accept: @MainActor () -> MPRemoteCommandHandlerStatus = { [weak self] in
+                self?.handle(action, time: time, timestamp: timestamp) ?? .noActionableNowPlayingItem
+            }
+            if Thread.isMainThread { return MainActor.assumeIsolated { accept() } }
+            return DispatchQueue.main.sync { MainActor.assumeIsolated { accept() } }
         }
+    }
+
+    private func canNavigate(previous: Bool) -> Bool {
+        if offlineMode {
+            return (previous && (position > 3 || offlineIndex == 0)) ||
+                offlineList.indices.contains { i in
+                    (previous ? i < offlineIndex : i > offlineIndex) && offline.playableURL(offlineList[i].id) != nil
+                } || (!previous && offlineFallback && networkUp && serverReachable)
+        }
+        let online = networkUp && sessionId != nil
+        if previous {
+            return position > 3 || (online && (!fixed || (playlistPosition ?? 0) > 0))
+        }
+        if !networkUp {
+            return upcomingTracks(2).contains { offline.playableURL($0.id) != nil }
+        }
+        return online && (!fixed || playlist.contains { ($0.position ?? -1) > (playlistPosition ?? -1) })
+    }
+
+    private func handle(_ action: TransportAction, time: Double?, timestamp: TimeInterval) -> MPRemoteCommandHandlerStatus {
+        guard !AudioSessionUse.hasAuxiliary, timestamp == 0 || timestamp >= loadedAt else { return .commandFailed }
+        let online = !offlineMode && networkUp && sessionId != nil
+        let playable = waitingForNetwork ? (serverReachable && networkUp) : (pendingItem != nil || playingLocalFile || online)
+        let navigate = (action == .next || action == .previous) && canNavigate(previous: action == .previous)
+        let seekable = time.map { t in
+            t.isFinite && t >= 0 && t <= duration && duration > 0 && !seeking && pendingItem == nil
+                && player.currentItem?.status == .readyToPlay
+                && (playingLocalFile || player.currentItem?.seekableTimeRanges.contains {
+                    let range = $0.timeRangeValue
+                    return t >= range.start.seconds && t <= range.end.seconds + 0.01
+                } == true)
+        } ?? false
+        let effective: TransportAction = action == .toggle && wantsPlayback ? .pause : action
+        let status = effective.status(hasTrack: current != nil, busy: busy, playable: playable,
+                                      canNavigate: navigate, canRate: online && app != nil && !ratingPending,
+                                      seekable: seekable)
+        guard status == .success else { return status }
+        switch effective {
+        case .play, .toggle: if !wantsPlayback { resume() }
+        case .pause: pause()
+        case .next: skip()
+        case .previous: back()
+        case .seek: if let time { seek(to: time) }
+        case .like: like()
+        case .dislike: dislikeAndSkip()
+        }
+        return .success
+    }
+
+    deinit {
+        for (command, token) in remoteTargets { command.removeTarget(token) }
+        for token in itemNotifications { NotificationCenter.default.removeObserver(token) }
+        if let routeObserver { NotificationCenter.default.removeObserver(routeObserver) }
+        if let interruptionObserver { NotificationCenter.default.removeObserver(interruptionObserver) }
+        if let timeObserver { timeObserverOwner?.removeTimeObserver(timeObserver) }
+        pathMonitor.cancel()
+        preparing?.cancel()
+        fadeTask?.cancel()
+        stallTask?.cancel()
+        probeTask?.cancel()
     }
 
     private func updateFeedbackCommands() {
@@ -1301,6 +1712,25 @@ final class PlayerController: ObservableObject {
 /// Playback position and duration, published separately from `PlayerController`.
 @MainActor
 final class PlaybackClock: ObservableObject {
-    @Published var position: Double = 0
+    private(set) var sampledAt = ProcessInfo.processInfo.systemUptime
+    @Published var position: Double = 0 {
+        didSet { sampledAt = ProcessInfo.processInfo.systemUptime }
+    }
     @Published var duration: Double = 0
+    @Published var isAdvancing = false {
+        didSet { if oldValue != isAdvancing { sampledAt = ProcessInfo.processInfo.systemUptime } }
+    }
+
+    // Only the progress indicators use this estimate. Actual position stays authoritative.
+    func displayPosition(now: TimeInterval = ProcessInfo.processInfo.systemUptime, interpolate: Bool) -> Double {
+        Self.displayPosition(position: position, duration: duration, elapsed: now - sampledAt,
+                             interpolate: interpolate && isAdvancing)
+    }
+
+    nonisolated static func displayPosition(position: Double, duration: Double, elapsed: Double,
+                                            interpolate: Bool) -> Double {
+        guard position.isFinite, duration.isFinite, duration > 0 else { return 0 }
+        let lead = interpolate && elapsed.isFinite ? min(0.5, max(0, elapsed)) : 0
+        return min(duration, max(0, position + lead))
+    }
 }

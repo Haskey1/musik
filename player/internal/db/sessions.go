@@ -97,7 +97,11 @@ type PlaySessionRow struct {
 }
 
 func (s *Store) UpsertPlaySession(row PlaySessionRow) error {
-	_, err := s.DB.Exec(`
+	return s.upsertPlaySession(s.DB, row)
+}
+
+func (s *Store) upsertPlaySession(query sqlQuery, row PlaySessionRow) error {
+	_, err := query.Exec(`
 INSERT INTO play_sessions(
   id, mode, current_id, queue_json, exclude_json, rated_json,
   daily_ids_json, daily_pos, playlist_name, playlist_kind, current_item_json,

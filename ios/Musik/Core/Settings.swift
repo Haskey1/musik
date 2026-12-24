@@ -70,9 +70,11 @@ final class Settings: @unchecked Sendable {
     }
 
     var token: String? {
-        get { Keychain.get("apiToken") }
-        set { Keychain.set("apiToken", newValue) }
+        get { Keychain.shared.get() }
+        set { Keychain.setToken(newValue) }
     }
+
+    var tokenPersistenceWarning: Bool { Keychain.shared.hasWarning }
 
     /// Set once the server accepted this install; lets a later launch without a connection
     /// open the saved tracks instead of the login screen (also for cookie sessions, which
@@ -150,10 +152,98 @@ final class Settings: @unchecked Sendable {
     }
 }
 
+final class CredentialStorage: @unchecked Sendable {
+    private let lock = NSLock()
+    private let read: () -> String?
+    private let write: (String) -> Bool
+    private let erase: () -> Bool
+    private let legacy: () -> String?
+    private let eraseLegacy: () -> Void
+    private var override: String??
+    private var warning = false
+
+    init(read: @escaping () -> String?, write: @escaping (String) -> Bool, erase: @escaping () -> Bool,
+         legacy: @escaping () -> String?, eraseLegacy: @escaping () -> Void) {
+        self.read = read
+        self.write = write
+        self.erase = erase
+        self.legacy = legacy
+        self.eraseLegacy = eraseLegacy
+    }
+
+    var hasWarning: Bool { lock.withLock { warning } }
+
+    func get() -> String? {
+        lock.withLock {
+            if let override { return override }
+            if let value = read() {
+                if legacy() != nil { eraseLegacy() }
+                warning = false
+                return value
+            }
+            guard let value = legacy() else { return nil }
+            if write(value), read() == value {
+                eraseLegacy()
+                warning = false
+            } else {
+                warning = true
+                override = .some(value)
+            }
+            return value
+        }
+    }
+
+    func set(_ value: String?) {
+        lock.withLock {
+            guard let value, !value.isEmpty else {
+                warning = !erase()
+                eraseLegacy()
+                override = .some(nil)
+                return
+            }
+            if write(value), read() == value {
+                override = nil
+                warning = false
+                eraseLegacy()
+            } else {
+                override = .some(value)
+                warning = true
+            }
+        }
+    }
+}
+
 enum Keychain {
+    static func setToken(_ value: String?) {
+        shared.set(value)
+        UserDefaults.standard.set(shared.hasWarning, forKey: suppressKey)
+    }
+
+    static let shared = CredentialStorage(
+        read: {
+            guard !UserDefaults.standard.bool(forKey: suppressKey) else { return nil }
+            return read("apiToken")
+        },
+        write: {
+            let success = write("apiToken", $0)
+            if success { UserDefaults.standard.removeObject(forKey: suppressKey) }
+            return success
+        },
+        erase: {
+            let success = erase("apiToken")
+            UserDefaults.standard.set(!success, forKey: suppressKey)
+            return success
+        },
+        legacy: {
+            guard !UserDefaults.standard.bool(forKey: suppressKey) else { return nil }
+            return UserDefaults.standard.string(forKey: "kc.apiToken")
+        },
+        eraseLegacy: { UserDefaults.standard.removeObject(forKey: "kc.apiToken") }
+    )
+    private static let suppressKey = "keychainPreviousTokenUnavailable"
     private static let service = "app.musik.ios"
 
-    static func get(_ key: String) -> String? {
+    private static func read(_ key: String) -> String? {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
@@ -166,24 +256,33 @@ enum Keychain {
            let data = out as? Data {
             return String(data: data, encoding: .utf8)
         }
-        // Fallback for sideloaded builds whose signature lacks a keychain group.
-        return UserDefaults.standard.string(forKey: "kc." + key)
+        return nil
     }
 
-    static func set(_ key: String, _ value: String?) {
+    private static func erase(_ key: String) -> Bool {
+        let status = SecItemDelete(query(key) as CFDictionary)
+        return status == errSecSuccess || status == errSecItemNotFound
+    }
+
+    private static func query(_ key: String) -> [String: Any] {
         let base: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
             kSecAttrAccount as String: key,
         ]
-        SecItemDelete(base as CFDictionary)
-        UserDefaults.standard.removeObject(forKey: "kc." + key)
-        guard let value, !value.isEmpty, let data = value.data(using: .utf8) else { return }
+        return base
+    }
+
+    private static func write(_ key: String, _ value: String) -> Bool {
+        let base = query(key)
+        let data = Data(value.utf8)
+        let values = [kSecValueData as String: data]
+        let status = SecItemUpdate(base as CFDictionary, values as CFDictionary)
+        if status == errSecSuccess { return true }
+        guard status == errSecItemNotFound else { return false }
         var add = base
         add[kSecValueData as String] = data
         add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
-        if SecItemAdd(add as CFDictionary, nil) != errSecSuccess {
-            UserDefaults.standard.set(value, forKey: "kc." + key)
-        }
+        return SecItemAdd(add as CFDictionary, nil) == errSecSuccess
     }
 }

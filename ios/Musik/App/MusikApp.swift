@@ -68,10 +68,14 @@ struct RootView: View {
 }
 
 struct MainView: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @EnvironmentObject var app: AppState
     @EnvironmentObject var player: PlayerController
     @StateObject private var radioBackdrop = RadioBackdropPresentation()
     @State private var showPlayer = false
+    @State private var playerPresentation = PlayerPresentation()
+    @State private var reopenForLink = false
+    @Namespace private var playerZoom
     @State private var selection = 0
     @State private var paths: [NavigationPath] = Array(repeating: NavigationPath(), count: 4)
 
@@ -94,8 +98,8 @@ struct MainView: View {
                 .tag(3)
         }
         .environment(\.openSavedTracks, openDownloads)
-        .sheet(isPresented: $showPlayer) {
-            NowPlayingView()
+        .sheet(isPresented: $showPlayer, onDismiss: playerDidDismiss) {
+            playerSheet
                 .environmentObject(app)
                 .environmentObject(player)
                 .environmentObject(player.clock)
@@ -109,7 +113,7 @@ struct MainView: View {
             if paths[i].isEmpty {
                 NotificationCenter.default.post(name: .tabScrollToTop, object: i)
             } else {
-                withAnimation { paths[i] = NavigationPath() }
+                withAnimation(reduceMotion ? nil : .default) { paths[i] = NavigationPath() }
             }
         }
         .onAppear {
@@ -120,12 +124,38 @@ struct MainView: View {
         .onChange(of: app.pendingRoute) { route in
             guard let route else { return }
             app.pendingRoute = nil
-            showPlayer = false
-            // the sheet slides away first, then the screen is pushed
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
-                paths[selection].append(route)
+            if let destination = playerPresentation.route(route, from: selection) {
+                push(destination)
+            } else {
+                showPlayer = false
             }
         }
+    }
+
+    private var playerSheet: some View {
+        NowPlayingView()
+            .musikPlayerZoom(tab: playerPresentation.sourceTab, namespace: playerZoom, destination: true)
+    }
+
+    private func openPlayer(sourceTab: Int?) {
+        guard playerPresentation.begin(sourceTab: reduceMotion ? nil : sourceTab, originTab: selection) else {
+            if sourceTab == nil && !showPlayer { reopenForLink = true }
+            return
+        }
+        showPlayer = true
+    }
+
+    private func playerDidDismiss() {
+        if let destination = playerPresentation.didDismiss() { push(destination) }
+        if reopenForLink {
+            reopenForLink = false
+            openPlayer(sourceTab: nil)
+        }
+    }
+
+    private func push(_ destination: PlayerPresentation.Destination) {
+        guard paths.indices.contains(destination.tab) else { return }
+        paths[destination.tab].append(destination.route)
     }
 
     private func openDownloads() {
@@ -141,7 +171,7 @@ struct MainView: View {
         switch link {
         case .track(let id):
             player.play(["track_id": id])
-            showPlayer = true
+            openPlayer(sourceTab: nil)
         case .route(let route):
             app.pendingRoute = route
         }
@@ -151,16 +181,15 @@ struct MainView: View {
         NavigationStack(path: $paths[index]) {
             content()
                 .withRoutes()
-                .miniPlayerSpace()
         }
-        // The mini player floats over the tab; every scrolling screen reserves room for it
-        // (`miniPlayerSpace`), so the last rows — «Выйти» on the profile — stay reachable.
-        .overlay(alignment: .bottom) {
+        .safeAreaInset(edge: .bottom, spacing: 0) {
             if player.current != nil {
-                MiniPlayer { showPlayer = true }
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                MiniPlayer(active: selection == index && !showPlayer,
+                           sourceTab: selection == index && !reduceMotion ? index : nil,
+                           zoomNamespace: playerZoom) { openPlayer(sourceTab: index) }
+                    .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
             }
         }
-        .animation(.easeOut(duration: 0.25), value: player.current?.id)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.25), value: player.current != nil)
     }
 }

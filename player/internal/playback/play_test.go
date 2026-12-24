@@ -89,6 +89,150 @@ func TestStartFixedPreservesOrderAndStartPosition(t *testing.T) {
 	}
 }
 
+func TestFixedJumpDuplicateOccurrences(t *testing.T) {
+	e := testEngine(t)
+	insertPlaybackTracks(t, e)
+	for _, ids := range [][]int64{{11, 22, 11, 33}, {11, 11, 33}} {
+		s := e.StartFixed(ids, "listen", "", "", 0, 0)
+		second := len(ids) - 2
+		first := s.CurrentItem.ImpressionID
+		if err := e.Jump(s, &second, 0); err != nil || s.DailyPos != second || s.Current != 11 || first == s.CurrentItem.ImpressionID {
+			t.Fatalf("jump to second A at %d: %v", s.DailyPos, err)
+		}
+		if e.Advance(s) != 33 {
+			t.Fatal("expected C")
+		}
+		if err := e.Back(s); err != nil || s.DailyPos != second {
+			t.Fatal("back lost duplicate")
+		}
+		zero := 0
+		if err := e.Jump(s, &zero, 0); err != nil || s.DailyPos != 0 {
+			t.Fatal("jump to first A")
+		}
+	}
+}
+
+func TestRepeatKeepsOccurrenceAndCountsEachPlay(t *testing.T) {
+	for _, radio := range []bool{false, true} {
+		e := testEngine(t)
+		insertPlaybackTracks(t, e)
+		s := e.StartFixed([]int64{11, 22, 11, 33}, "listen", "", "", 2, 0)
+		if radio {
+			s = e.Start("radio", nil, nil)
+		}
+		s.Lock()
+		id, pos := s.Current, s.DailyPos
+		duration := 180.0
+		for i := 0; i < 5; i++ {
+			imp := s.CurrentItem.ImpressionID
+			ev := Event{TrackID: id, Type: "track_start", ImpressionID: imp}
+			if res := e.ApplyEvent(s, ev); !res.OK || imp == "" {
+				t.Fatalf("start %d: %+v", i, res)
+			}
+			ev.Type, ev.EventID, ev.Reason, ev.DurationSec, ev.ListenedSec = "track_end", fmt.Sprintf("end-%d", i), "repeat", &duration, &duration
+			if i == 4 {
+				ev.Reason = "completed"
+			}
+			res := e.ApplyEvent(s, ev)
+			if !res.OK || res.Ignored {
+				t.Fatalf("end %d: %+v", i, res)
+			}
+			if i < 4 && (s.Current != id || s.DailyPos != pos || s.CurrentItem.ImpressionID == imp) {
+				t.Fatalf("repeat moved or reused impression %d", i)
+			}
+			if retry := e.ApplyEvent(s, ev); !retry.Ignored || retry.NextID != res.NextID {
+				t.Fatalf("retry: %+v", retry)
+			}
+		}
+		if !radio && s.Current != 33 {
+			t.Fatal("expected C after disabling repeat")
+		}
+		s.Unlock()
+		var plays, finishes int
+		if err := e.Store.DB.QueryRow("SELECT plays,finishes FROM track_stats WHERE track_id=?", id).Scan(&plays, &finishes); err != nil || plays != 5 || finishes != 5 {
+			t.Fatalf("plays=%d finishes=%d err=%v", plays, finishes, err)
+		}
+	}
+}
+
+func TestSeekThenRepeatAndManualNext(t *testing.T) {
+	e := testEngine(t)
+	insertPlaybackTracks(t, e)
+	s := e.StartFixed([]int64{11, 22}, "listen", "", "", 0, 0)
+	duration, listened := 180.0, 2.0
+	for _, action := range []string{"track_end", "skip"} {
+		ev := Event{TrackID: 11, ImpressionID: s.CurrentItem.ImpressionID, Type: "track_start"}
+		if res := e.ApplyEvent(s, ev); !res.OK {
+			t.Fatal(res.Error)
+		}
+		ev.Type, ev.DurationSec, ev.PositionSec, ev.ListenedSec = action, &duration, &duration, &listened
+		if action == "track_end" {
+			ev.Reason = "repeat"
+		} else {
+			ev.Reason = "skipped"
+		}
+		if res := e.ApplyEvent(s, ev); !res.OK || res.Ignored || res.SignedWeight != 0 {
+			t.Fatalf("%s: %+v", action, res)
+		}
+	}
+	var finishes, partial, skips int
+	if err := e.Store.DB.QueryRow("SELECT finishes,partial,early_skips FROM track_stats WHERE track_id=11").Scan(&finishes, &partial, &skips); err != nil || finishes != 0 || partial != 1 || skips != 1 || s.Current != 22 {
+		t.Fatalf("finish=%d partial=%d skip=%d next=%d err=%v", finishes, partial, skips, s.Current, err)
+	}
+}
+
+func TestRadioPlaybackErrorDoesNotTrain(t *testing.T) {
+	e := testEngine(t)
+	insertPlaybackTracks(t, e)
+	s := e.Start("radio", nil, nil)
+	s.Lock()
+	defer s.Unlock()
+	ev := Event{Type: "track_start", TrackID: s.Current, ImpressionID: s.CurrentItem.ImpressionID}
+	if res := e.ApplyEvent(s, ev); !res.OK {
+		t.Fatal(res.Error)
+	}
+	before := s.TasteState
+	ev.Type = "playback_error"
+	res := e.ApplyEvent(s, ev)
+	if !res.OK || res.Ignored || res.SignedWeight != 0 || res.NextID == ev.TrackID || res.NextID == 0 || !reflect.DeepEqual(before, s.TasteState) {
+		t.Fatalf("radio failure: %+v", res)
+	}
+	if retry := e.ApplyEvent(s, ev); !retry.Ignored || retry.NextID != res.NextID {
+		t.Fatal("radio advanced twice")
+	}
+}
+
+func TestPlaybackErrorNeutralAndAdvancesOnce(t *testing.T) {
+	for _, seconds := range []float64{0, 2, 170} {
+		e := testEngine(t)
+		insertPlaybackTracks(t, e)
+		s := e.StartFixed([]int64{11, 11, 33}, "listen", "", "", 0, 0)
+		duration := 180.0
+		ev := Event{TrackID: 11, ImpressionID: s.CurrentItem.ImpressionID, Type: "track_start"}
+		if seconds > 0 {
+			e.ApplyEvent(s, ev)
+		}
+		ev.Type, ev.EventID, ev.DurationSec, ev.ListenedSec = "playback_error", "failed", &duration, &seconds
+		if res := e.ApplyEvent(s, ev); !res.OK || res.SignedWeight != 0 || s.DailyPos != 1 {
+			t.Fatalf("failure: %+v", res)
+		}
+		for _, key := range []string{"failed", "second-callback"} {
+			ev.EventID = key
+			if res := e.ApplyEvent(s, ev); !res.Ignored || s.DailyPos != 1 {
+				t.Fatal("advanced twice")
+			}
+		}
+		var outcome string
+		if err := e.Store.DB.QueryRow("SELECT outcome FROM recommendation_impressions WHERE impression_id=?", ev.ImpressionID).Scan(&outcome); err != nil || outcome != "abandoned" {
+			t.Fatalf("outcome=%s err=%v", outcome, err)
+		}
+		var signals int
+		if err := e.Store.DB.QueryRow("SELECT COALESCE(SUM(finishes+early_skips+partial),0) FROM track_stats").Scan(&signals); err != nil || signals != 0 {
+			t.Fatalf("signals=%d err=%v", signals, err)
+		}
+	}
+}
+
 func TestJumpPrefersTrackIDAndRadioQueue(t *testing.T) {
 	engine := testEngine(t)
 	session := engine.StartFixed([]int64{11, 22, 33}, "playlist", "Ordered", "daily", 0, 0)
@@ -123,6 +267,7 @@ func TestJumpPrefersTrackIDAndRadioQueue(t *testing.T) {
 
 func TestBackRestoresRadioTrackAndFixedPosition(t *testing.T) {
 	engine := testEngine(t)
+	insertPlaybackTracks(t, engine)
 	radio := engine.NewSession("radio")
 	radio.Lock()
 	radio.Current = 11

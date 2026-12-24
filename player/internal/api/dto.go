@@ -74,6 +74,9 @@ func (s *Server) sessionCurrentJSON(sess *playback.Session) any {
 	if !ok || track == nil {
 		return raw
 	}
+	if sess.Mode != "share" {
+		track["playback_v2"] = true
+	}
 	if sess.CurrentItem.ImpressionID != "" && sess.CurrentItem.TrackID == sess.Current {
 		track["impression_id"] = sess.CurrentItem.ImpressionID
 		track["request_id"] = sess.CurrentItem.RequestID

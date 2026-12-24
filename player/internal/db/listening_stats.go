@@ -113,6 +113,11 @@ const listeningPeriodPlays = periodStart + `profile_id=?` + periodEnd
 
 const periodStart = `WITH events AS (
         SELECT profile_id,track_id,session_id,impression_id,ts,action,duration_sec,listened_sec,reason,
+            CASE WHEN action='playback_error' OR (action IN ('track_end','skip') AND EXISTS (
+                SELECT 1 FROM recommendation_impressions i
+                WHERE i.profile_id=h.profile_id AND i.impression_id=h.impression_id
+                  AND i.outcome='abandoned' AND i.played_at IS NULL
+            )) THEN 1 ELSE 0 END AS interrupted,
             SUM(CASE WHEN action='track_start' THEN 1 ELSE 0 END) OVER (
                 PARTITION BY profile_id, session_id, track_id ORDER BY ts, id
                 ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW
@@ -120,17 +125,20 @@ const periodStart = `WITH events AS (
         FROM listening_history h
         WHERE `
 const periodEnd = ` AND COALESCE(source,'') != 'share'
-          AND action IN ('track_start','progress','track_end','skip')
+          AND action IN ('track_start','progress','track_end','skip','playback_error')
     ), plays AS (
         SELECT profile_id,track_id, MIN(ts) AS started_at, MIN(impression_id) AS impression,
-            MAX(CASE WHEN action='skip' THEN 1 ELSE 0 END) AS skipped,
-            MAX(CASE WHEN reason='completed' OR (duration_sec>0 AND listened_sec>=duration_sec) THEN ts END) AS completed_at,
-            MAX(CASE WHEN action IN ('track_start','track_end','skip') THEN 1 ELSE 0 END) AS started,
-            MAX(CASE WHEN duration_sec > 0 AND duration_sec < 30 AND
-                (reason='completed' OR listened_sec >= duration_sec) THEN 1 ELSE 0 END) AS short_done,
-            MAX(CASE WHEN reason='completed' OR
+            CASE WHEN MAX(interrupted)=0 THEN MAX(CASE WHEN action='skip' THEN 1 ELSE 0 END) ELSE 0 END AS skipped,
+            CASE WHEN MAX(interrupted)=0 THEN
+                MAX(CASE WHEN reason='completed' OR (duration_sec>0 AND listened_sec>=duration_sec) THEN ts END)
+            END AS completed_at,
+            MAX(CASE WHEN action IN ('track_start','track_end','skip')
+                OR (action='playback_error' AND listened_sec>0) THEN 1 ELSE 0 END) AS started,
+            CASE WHEN MAX(interrupted)=0 THEN MAX(CASE WHEN duration_sec > 0 AND duration_sec < 30 AND
+                (reason='completed' OR listened_sec >= duration_sec) THEN 1 ELSE 0 END) ELSE 0 END AS short_done,
+            CASE WHEN MAX(interrupted)=0 THEN MAX(CASE WHEN reason='completed' OR
                 (duration_sec > 0 AND listened_sec / duration_sec >= 0.8)
-                THEN 1 ELSE 0 END) AS finished,
+                THEN 1 ELSE 0 END) ELSE 0 END AS finished,
             MAX(CASE WHEN listened_sec > 0 THEN listened_sec ELSE 0 END) AS seconds
         FROM events
         GROUP BY profile_id,track_id, COALESCE(NULLIF(impression_id,''),
