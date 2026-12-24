@@ -68,7 +68,7 @@ struct LoginView: View {
                     Task { await submit() }
                 } label: {
                     HStack {
-                        if busy { ProgressView().tint(.black) }
+                        if busy { ProgressView().tint(Theme.onAccent) }
                         Text("Подключиться")
                     }
                     .frame(maxWidth: .infinity)

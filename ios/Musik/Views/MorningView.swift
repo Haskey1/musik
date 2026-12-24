@@ -254,7 +254,7 @@ private struct MorningView: View {
                 .frame(minWidth: 44, maxWidth: fill ? .infinity : nil)
                 .padding(.vertical, 10)
                 .background(day == date ? Theme.accent : .clear, in: Capsule())
-                .foregroundStyle(day == date ? Color.black : Theme.cream)
+                .foregroundStyle(day == date ? Theme.onAccent : Theme.cream)
                 .tapTarget()
             }
             .accessibilityAddTraits(day == date ? .isSelected : [])

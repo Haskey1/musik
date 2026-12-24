@@ -45,7 +45,7 @@ struct NowPlayingView: View {
                                 }
                             }
                             ArtworkView(trackId: track.id, size: 640, fallback: track.displayTitle, cornerRadius: 28)
-                                .overlay(RoundedRectangle(cornerRadius: 28).stroke(Color.white.opacity(0.12)))
+                                .overlay(RoundedRectangle(cornerRadius: 28).stroke(Theme.playerLabel.opacity(0.12)))
                                 .shadow(color: .black.opacity(0.5), radius: 32, y: 18)
                                 // shrinks only while the listener has paused; the short pause
                                 // between tracks (waiting for the server) must not make it breathe
@@ -129,7 +129,7 @@ struct NowPlayingView: View {
         }
         .offset(y: coverPull)
         .presentationBackground(.clear)
-        .tint(.white)
+        .tint(Theme.playerLabel)
         .overlay(alignment: .top) { ToastView().padding(.top, 62) }
         .sheet(isPresented: $showEqualizer) { EqualizerView() }
     }
@@ -243,7 +243,7 @@ struct NowPlayingView: View {
             } else {
                 Text(Labels.maturity(player.maturity))
                     .font(.caption2)
-                    .foregroundStyle(Color.white.opacity(0.8))
+                    .foregroundStyle(Theme.playerLabel.opacity(0.8))
             }
         }
         .multilineTextAlignment(.center)
@@ -287,7 +287,7 @@ struct NowPlayingView: View {
                 }
                 .buttonStyle(.plain)
                 .font(.subheadline)
-                .foregroundStyle(Color.white.opacity(0.72))
+                .foregroundStyle(Theme.playerLabel.opacity(0.72))
                 .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
                 .padding(.vertical, typeSize >= .xxLarge ? 0 : -10)
                 TrackInfoLine(trackId: track.id)
@@ -315,7 +315,7 @@ struct NowPlayingView: View {
                 if player.disliked { player.undislike() } else { player.dislikeAndSkip() }
             } label: {
                 Image(systemName: player.disliked ? "hand.thumbsdown.fill" : "hand.thumbsdown")
-                    .foregroundStyle(player.disliked ? Theme.accentBright : .white)
+                    .foregroundStyle(player.disliked ? Theme.accentBright : Theme.playerLabel)
                     .frame(minHeight: 44)
             }
             .disabled(player.busy)
@@ -363,7 +363,7 @@ struct NowPlayingView: View {
         .padding(.horizontal, 10)
         .font(.title3)
         .buttonStyle(.plain)
-        .foregroundStyle(.white)
+        .foregroundStyle(Theme.playerLabel)
     }
 
     /// Secondary controls sit below the five transport buttons, as in the reference.
@@ -374,7 +374,7 @@ struct NowPlayingView: View {
             } label: {
                 Image(systemName: player.repeatTrack ? "repeat.1" : "repeat")
                     .font(.title3)
-                    .foregroundStyle(player.repeatTrack ? Theme.accentBright : .white)
+                    .foregroundStyle(player.repeatTrack ? Theme.accentBright : Theme.playerLabel)
             }
             .accessibilityLabel("Повтор трека")
             .accessibilityValue(player.repeatTrack ? "Включён" : "Выключен")
@@ -403,7 +403,7 @@ struct NowPlayingView: View {
             } label: {
                 Group {
                     if offline.downloading.contains(track.id) {
-                        ProgressView().tint(.white)
+                        ProgressView().tint(Theme.playerLabel)
                     } else {
                         Image(systemName: offline.isSaved(track.id) ? "checkmark" : "arrow.down.to.line")
                     }
@@ -432,13 +432,13 @@ struct NowPlayingView: View {
                         .font(.headline)
                         .lineLimit(1)
                 }
-                .foregroundStyle(.white)
+                .foregroundStyle(Theme.playerLabel)
             }
             .frame(maxWidth: .infinity)
             .frame(minHeight: 56)
             .background {
                 RoundedRectangle(cornerRadius: 18, style: .continuous)
-                    .fill(Color.black.opacity(0.24))
+                    .fill(Theme.glass.opacity(0.24))
                     .overlay {
                         RoundedRectangle(cornerRadius: 18, style: .continuous)
                             .fill(LinearGradient(colors: [Theme.accent.opacity(0.24), .clear,
@@ -446,7 +446,7 @@ struct NowPlayingView: View {
                                                  startPoint: .topLeading, endPoint: .bottomTrailing))
                     }
             }
-            .overlay(RoundedRectangle(cornerRadius: 18).stroke(Color.white.opacity(0.12)))
+            .overlay(RoundedRectangle(cornerRadius: 18).stroke(Theme.playerLabel.opacity(0.12)))
             .contentShape(RoundedRectangle(cornerRadius: 18))
         }
         .buttonStyle(.plain)
@@ -461,7 +461,7 @@ struct NowPlayingView: View {
                 let playlist = player.playlist
                 Text("В этом списке · \(playlist.count)")
                     .font(.footnote.weight(.semibold))
-                    .foregroundStyle(Color.white.opacity(0.7))
+                    .foregroundStyle(Theme.playerLabel.opacity(0.7))
                 ForEach(playlist.indices, id: \.self) { i in
                     let t = playlist[i]
                     TrackRow(track: t) {
@@ -473,7 +473,7 @@ struct NowPlayingView: View {
                 let queue = player.queue
                 Text("Дальше в радио")
                     .font(.footnote.weight(.semibold))
-                    .foregroundStyle(Color.white.opacity(0.7))
+                    .foregroundStyle(Theme.playerLabel.opacity(0.7))
                 ForEach(queue.indices, id: \.self) { i in
                     let item = queue[i]
                     QueueRow(item: item) {
@@ -554,7 +554,7 @@ private struct SeekBar: View {
                         ? clock.displayPosition(interpolate: moving) / clock.duration : 0)
                     let x = width * CGFloat(fraction)
                     ZStack(alignment: .leading) {
-                        Capsule().fill(Color.white.opacity(0.25)).frame(height: thickness)
+                        Capsule().fill(Theme.playerLabel.opacity(0.25)).frame(height: thickness)
                         Capsule().fill(Theme.accentBright).frame(width: x, height: thickness)
                         Circle()
                             .fill(Color(hex: 0xFFF4EC))
@@ -586,7 +586,7 @@ private struct SeekBar: View {
                 Text(formatTime(clock.duration))
             }
             .font(.caption.monospacedDigit())
-            .foregroundStyle(Color.white.opacity(0.7))
+            .foregroundStyle(Theme.playerLabel.opacity(0.7))
         }
         .padding(.horizontal, 24)
         .onChange(of: phase) { if $0 != .active { draft = nil } }
@@ -660,7 +660,7 @@ struct LyricsView: View {
                     let id = LyricsLineID(trackId: trackId, index: i)
                     Text(line.text.isEmpty ? "♪" : line.text)
                         .font(.title3.weight(.semibold))
-                        .foregroundStyle(.white)
+                        .foregroundStyle(Theme.playerLabel)
                         .opacity(i == active ? 1 : 0.62)
                         .scaleEffect(!reduceMotion && i == active ? 1.025 : 1, anchor: .leading)
                         .animation(reduceMotion ? nil : .easeInOut(duration: 0.25), value: i == active)
@@ -756,8 +756,8 @@ private struct TrackInfoLine: View {
         // a blank line keeps the layout from jumping while the text loads
         Text(text.isEmpty ? " " : text)
             .font(.caption)
-            .foregroundStyle(.white.opacity(0.82))
-            .shadow(color: .black.opacity(0.6), radius: 2, y: 1)
+            .foregroundStyle(Theme.playerLabel.opacity(0.86))
+            .shadow(color: Theme.glass.opacity(0.6), radius: 2, y: 1)
             .multilineTextAlignment(.leading)
             .lineLimit(2)
             .opacity(text.isEmpty ? 0 : 1)
@@ -813,7 +813,7 @@ private struct LikeChip: View {
         let liked = pending?.occurrence == occurrence ? pending?.requested ?? confirmed : confirmed
         Button { toggle(confirmed: confirmed, occurrence: occurrence) } label: {
             Image(systemName: liked ? "heart.fill" : "heart")
-                .foregroundStyle(liked ? Theme.love : Color.white)
+                .foregroundStyle(liked ? Theme.love : Theme.playerLabel)
                 .scaleEffect(beat && !reduceMotion ? 1.16 : 1)
                 .frame(width: 44, height: 44)
                 .contentShape(Rectangle())
@@ -858,7 +858,7 @@ private struct LikeChip: View {
     }
 }
 
-/// Dark glass chips remain readable over every cover-derived background while
+/// Adaptive glass chips remain readable over every cover-derived background while
 /// keeping the orange brand colour for active state and transport controls.
 struct GlassChipStyle: ButtonStyle {
     var active = false
@@ -867,9 +867,9 @@ struct GlassChipStyle: ButtonStyle {
             .font(.subheadline.weight(.semibold))
             .padding(.horizontal, 14)
             .padding(.vertical, 10)
-            .background(active ? Theme.accent.opacity(0.42) : Color.black.opacity(0.24), in: Capsule())
-            .overlay(Capsule().stroke(active ? Theme.accentBright.opacity(0.72) : Color.white.opacity(0.16)))
-            .foregroundStyle(active ? Theme.accentBright : Color.white)
+            .background(active ? Theme.accent.opacity(0.42) : Theme.glass.opacity(0.24), in: Capsule())
+            .overlay(Capsule().stroke(active ? Theme.accentBright.opacity(0.72) : Theme.playerLabel.opacity(0.16)))
+            .foregroundStyle(active ? Theme.accentBright : Theme.playerLabel)
             .tapTarget()
             .opacity(configuration.isPressed ? 0.7 : 1)
     }
@@ -935,9 +935,9 @@ private struct PlayerUtilityStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .frame(width: 68, height: 44)
-            .foregroundStyle(Color.white.opacity(0.8))
-            .background(Color.white.opacity(configuration.isPressed ? 0.18 : 0.08), in: Capsule())
-            .overlay(Capsule().stroke(Color.white.opacity(0.08)))
+            .foregroundStyle(Theme.playerLabel.opacity(0.8))
+            .background(Theme.playerLabel.opacity(configuration.isPressed ? 0.18 : 0.08), in: Capsule())
+            .overlay(Capsule().stroke(Theme.playerLabel.opacity(0.08)))
             .opacity(configuration.isPressed ? 0.7 : 1)
     }
 }

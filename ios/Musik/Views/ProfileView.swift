@@ -126,7 +126,7 @@ struct ProfileView: View {
                     .font(.system(size: 14, weight: .medium))
                     .foregroundStyle(Theme.accentBright)
                     .frame(width: 29, height: 29)
-                    .background(Color(hex: 0x39271E), in: RoundedRectangle(cornerRadius: 9))
+                    .background(Color(light: 0xF7E3D1, dark: 0x39271E), in: RoundedRectangle(cornerRadius: 9))
                     .accessibilityHidden(true)
 
                 VStack(alignment: .leading, spacing: 2) {

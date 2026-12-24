@@ -108,7 +108,7 @@ struct YearRecapBanner: View {
                 Image(systemName: "arrow.up.right")
                     .font(.system(size: 16, weight: .semibold))
                     .frame(width: 42, height: 42)
-                    .background(Color.black.opacity(0.24), in: Circle())
+                    .background(Theme.glass.opacity(0.4), in: Circle())
                     .overlay(Circle().strokeBorder(.white.opacity(0.22)))
                     .accessibilityHidden(true)
             }
@@ -122,9 +122,8 @@ struct YearRecapBanner: View {
                     LinearGradient(colors: [.black.opacity(0.5), .clear],
                                    startPoint: .leading, endPoint: .trailing)
                 }
+                .homeMistEdges()
             }
-            .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 24).strokeBorder(.white.opacity(0.15)))
             .contentShape(RoundedRectangle(cornerRadius: 24))
         }
         .buttonStyle(.plain)
@@ -161,6 +160,7 @@ enum RecapPage: CaseIterable, Hashable {
 }
 
 struct YearRecapView: View {
+    @Environment(\.colorScheme) private var scheme
     @EnvironmentObject private var app: AppState
     @EnvironmentObject private var player: PlayerController
     @Environment(\.dismiss) private var dismiss
@@ -263,6 +263,7 @@ struct YearRecapView: View {
                 .init(color: Theme.background.opacity(0.48), location: 0.71),
                 .init(color: Theme.background.opacity(0.96), location: 1),
             ], startPoint: .top, endPoint: .bottom)
+            .background(Theme.background.opacity(scheme == .light ? 0.72 : 0))
             .ignoresSafeArea()
             .allowsHitTesting(false)
             .zIndex(2)
@@ -351,7 +352,6 @@ struct YearRecapView: View {
             startCoverFlight(in: layout)
         }
         .foregroundStyle(Theme.cream)
-        .preferredColorScheme(.dark)
         .task {
             musicEpoch = player.routeEpoch
             restoreMusic = player.isPlaying
@@ -421,7 +421,7 @@ struct YearRecapView: View {
                     ForEach(pages.indices, id: \.self) { i in
                         Button { select(i) } label: {
                             GeometryReader { proxy in
-                                Capsule().fill(Color.white.opacity(0.23))
+                                Capsule().fill(Theme.cream.opacity(0.23))
                                 Capsule().fill(pages[i].accent)
                                     .frame(width: proxy.size.width * (i < index ? 1 : i == index ? min(progress, 1) : 0))
                             }

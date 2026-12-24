@@ -134,7 +134,7 @@ struct LibraryView: View {
                         .fixedSize()
                         .padding(.horizontal, 5)
                         .frame(maxWidth: .infinity, minHeight: 40)
-                        .background(segment == item ? Color(hex: 0x62402A) : .clear,
+                        .background(segment == item ? Color(light: 0xF7CFAD, dark: 0x62402A) : .clear,
                                     in: RoundedRectangle(cornerRadius: 10))
                         .contentShape(Rectangle())
                 }

@@ -58,6 +58,7 @@ struct RadioArtistBackdrop: View {
             }
             .frame(width: geometry.size.width, height: geometry.size.height)
             .clipped()
+            .homeMistEdges()
         }
         .task(id: portraitSource) {
             guard let source = portraitSource else { return }

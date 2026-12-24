@@ -1,10 +1,10 @@
 import SwiftUI
 
 enum CollectionStyle {
-    static let surface = Color(hex: 0x201A16)
-    static let border = Color(hex: 0x372B23)
+    static let surface = Color(light: 0xFFFDF9, dark: 0x201A16)
+    static let border = Color(light: 0xE3D6CA, dark: 0x372B23)
     static var backdrop: some View {
-        EllipticalGradient(colors: [Color(hex: 0x412719), Theme.background],
+        EllipticalGradient(colors: [Color(light: 0xF8E2CD, dark: 0x412719), Theme.background],
                            center: .topLeading, endRadiusFraction: 0.53)
             .ignoresSafeArea()
     }
@@ -72,14 +72,14 @@ struct CollectionHeader<Action: View>: View {
     var body: some View {
         HStack(spacing: 10) {
             Text(title).font(.system(size: size, weight: .bold)).tracking(-0.055 * size)
-                .foregroundStyle(Color(hex: 0xFFF5EB))
+                .foregroundStyle(Color(light: 0x261A14, dark: 0xFFF5EB))
                 .accessibilityAddTraits(.isHeader)
             Spacer(minLength: 0)
             action()
                 .font(.system(size: 17, weight: .medium))
                 .frame(width: 44, height: 44)
-                .background(Color(hex: 0x3A271B), in: Circle())
-                .overlay { Circle().strokeBorder(Color(hex: 0x674632)) }
+                .background(Color(light: 0xFFF9F2, dark: 0x3A271B), in: Circle())
+                .overlay { Circle().strokeBorder(Color(light: 0xDBBDA6, dark: 0x674632)) }
                 .buttonStyle(.plain)
         }
         .frame(minHeight: 60)
@@ -131,7 +131,7 @@ struct CollectionHero: View {
         VStack(alignment: .leading, spacing: 10) {
             Label(label, systemImage: icon)
                 .font(.caption.weight(.semibold)).foregroundStyle(Theme.accentBright)
-            Text(title).font(.custom("Georgia", fixedSize: size)).tracking(-0.04 * size)
+            Text(title).font(.display(size))
                 .fixedSize(horizontal: false, vertical: true)
             HStack(alignment: .bottom) {
                 VStack(alignment: .leading, spacing: 7) {
@@ -144,14 +144,14 @@ struct CollectionHero: View {
                 Spacer(minLength: 0)
                 if linked { Image(systemName: "arrow.up.right").accessibilityHidden(true) }
             }
-            .foregroundStyle(Color(hex: 0xF4D0B4))
+            .foregroundStyle(Color(light: 0x594135, dark: 0xF4D0B4))
         }
         .multilineTextAlignment(.leading)
         .foregroundStyle(Theme.cream)
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background {
-            LinearGradient(colors: [Color(hex: 0x56341F), Color(hex: 0x372418), Color(hex: 0x2B1D15)],
+            LinearGradient(colors: [Color(light: 0xFCE7D2, dark: 0x56341F), Color(light: 0xF9EADF, dark: 0x372418), Color(light: 0xF3E2D6, dark: 0x2B1D15)],
                            startPoint: .topLeading, endPoint: .bottomTrailing)
                 .overlay(alignment: .topTrailing) {
                     artwork.frame(width: 190, height: 190)
@@ -162,7 +162,7 @@ struct CollectionHero: View {
                 }
         }
         .clipShape(shape)
-        .overlay { shape.strokeBorder(Color(hex: 0x775035)) }
+        .overlay { shape.strokeBorder(Color(light: 0xE3C3A8, dark: 0x775035)) }
         .contentShape(shape)
         .accessibilityElement(children: .combine)
         // Measure the unscaled bounds. The row leaves the viewport naturally without
@@ -222,7 +222,7 @@ struct CollectionHero: View {
                     }
                 }
             }
-            context.stroke(lines, with: .color(Color(hex: 0xFFAE6C).opacity(0.34)),
+            context.stroke(lines, with: .color(Color(light: 0xB65F23, dark: 0xFFAE6C).opacity(0.34)),
                            style: StrokeStyle(lineWidth: motif == .wave ? 5 : 1, lineCap: .round))
         }
     }

@@ -49,12 +49,12 @@ struct ArtistHero: View {
                             .musikDisplay(40)
                             .multilineTextAlignment(.center)
                             .fixedSize(horizontal: false, vertical: true)
-                            .shadow(color: .black.opacity(0.35), radius: 8, y: 2)
+                            .shadow(color: Theme.glass.opacity(0.35), radius: 8, y: 2)
                         Text(subtitle)
                             .font(.subheadline.weight(.medium))
-                            .foregroundStyle(.white.opacity(0.8))
+                            .foregroundStyle(Theme.playerLabel.opacity(0.85))
                     }
-                    .foregroundStyle(.white)
+                    .foregroundStyle(Theme.playerLabel)
                     .padding(.horizontal, 20)
                     .padding(.bottom, 4)
                     .opacity(reduceMotion ? 1 : nameOpacity(shift))
@@ -99,11 +99,11 @@ struct ArtistHero: View {
         }
     }
 
-    /// Dark at the very top for the status bar and the back button, clear over the
+    /// Shade the top for the status bar and the back button, clear over the
     /// face, then into the page colour.
     private var fade: some View {
         LinearGradient(stops: [
-            .init(color: .black.opacity(0.45), location: 0),
+            .init(color: Theme.glass.opacity(0.62), location: 0),
             .init(color: .clear, location: 0.2),
             .init(color: .clear, location: 0.45),
             .init(color: tint.opacity(0.55), location: 0.72),
@@ -125,7 +125,13 @@ struct ArtistHero: View {
         guard let image else { return }
         let picked = await Task.detached(priority: .utility) { CoverColor.dominant(in: image) }.value
         if let picked {
-            withAnimation(.easeInOut(duration: 0.5)) { tint = Color(picked.withBrightness(factor: 0.72)) }
+            let dark = picked.withBrightness(factor: 0.72)
+            var hue: CGFloat = 0, saturation: CGFloat = 0
+            picked.getHue(&hue, saturation: &saturation, brightness: nil, alpha: nil)
+            let light = UIColor(hue: hue, saturation: saturation * 0.14, brightness: 0.97, alpha: 1)
+            withAnimation(.easeInOut(duration: 0.5)) {
+                tint = Color(uiColor: UIColor { $0.userInterfaceStyle == .dark ? dark : light })
+            }
         }
     }
 }

@@ -84,7 +84,7 @@ struct HomeView: View {
                         .background(Theme.surfaceHigh, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
                     Text("musik").font(.display(32))
                     Rectangle()
-                        .fill(Color.white.opacity(0.24))
+                        .fill(Theme.cream.opacity(0.24))
                         .frame(width: 1, height: 30)
                     Text(greeting)
                         .font(.subheadline.weight(.medium))
@@ -94,10 +94,10 @@ struct HomeView: View {
                 NavigationLink(value: Route.search) {
                     Image(systemName: "magnifyingglass")
                         .font(.system(size: 18, weight: .semibold))
-                        .foregroundStyle(Color.white)
+                        .foregroundStyle(Theme.playerLabel)
                         .frame(width: 44, height: 44)
-                        .background(Color.white.opacity(0.12), in: Circle())
-                        .overlay(Circle().stroke(Color.white.opacity(0.14)))
+                        .background(Theme.playerLabel.opacity(0.12), in: Circle())
+                        .overlay(Circle().stroke(Theme.cream.opacity(0.14)))
                 }
                 .accessibilityLabel("Поиск")
                 .buttonStyle(.plain)
@@ -431,9 +431,6 @@ private struct RadioCard: View {
             }
             .tabViewStyle(.page(indexDisplayMode: .never))
             .frame(height: cardHeight)
-            .clipShape(RoundedRectangle(cornerRadius: 30, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 30).stroke(Color.white.opacity(0.1)).allowsHitTesting(false))
-            .shadow(color: .black.opacity(0.28), radius: 22, y: 12)
             .onChange(of: page) { if $0 == 0 { seen = morning.signature } }
             .onChange(of: morning.signature) { if page == 0 { seen = $0 } }
             HStack(spacing: 0) {
@@ -491,8 +488,8 @@ private struct RadioCard: View {
                                 .font(.footnote.weight(.semibold))
                                 .padding(.horizontal, 12)
                                 .frame(minWidth: 170, minHeight: 40)
-                                .background(Color.black.opacity(0.22), in: Capsule())
-                                .overlay(Capsule().stroke(Color.white.opacity(0.3)))
+                                .background(Theme.glass.opacity(0.36), in: Capsule())
+                                .overlay(Capsule().stroke(Theme.playerLabel.opacity(0.3)))
                                 .tapTarget()
                         }
                         .buttonStyle(.plain)
@@ -501,10 +498,11 @@ private struct RadioCard: View {
 
                     if radioOn, let track = player.current {
                         MarqueeText(text: "\(track.displayArtist) · \(track.displayTitle)", font: .caption)
-                            .foregroundStyle(Color.white.opacity(0.76))
+                            .foregroundStyle(Theme.playerLabel.opacity(0.86))
                     }
                 }
                 .padding(22)
+                .foregroundStyle(Theme.playerLabel)
             }
             .frame(maxHeight: .infinity)
     }

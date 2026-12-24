@@ -7,6 +7,7 @@ import UIKit
 /// A fixed dark veil keeps controls readable regardless of the artwork.
 struct CoverBackdrop: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorScheme) private var scheme
     let trackId: Int?
     @State private var artwork: PlayerBackdropArtwork?
 
@@ -31,7 +32,7 @@ struct CoverBackdrop: View {
                                    center: UnitPoint(x: 0.16, y: 0.62), startRadius: 0, endRadius: 320)
                 }
             }
-            Color.black.opacity(0.18)
+            Color(light: 0xFFF9F1, dark: 0x000000).opacity(scheme == .dark ? 0.18 : 0.82)
             LinearGradient(
                 colors: [.clear, Theme.background.opacity(0.1), Theme.background.opacity(0.6)],
                 startPoint: .top,

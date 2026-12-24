@@ -8,10 +8,10 @@ struct MusikApp: App {
     init() {
         let tabs = UITabBarAppearance()
         tabs.configureWithOpaqueBackground()
-        tabs.backgroundColor = UIColor(red: 0.055, green: 0.045, blue: 0.04, alpha: 0.97)
-        tabs.shadowColor = UIColor.white.withAlphaComponent(0.08)
-        let normal = UIColor(red: 0.66, green: 0.60, blue: 0.56, alpha: 1)
-        let selected = UIColor(red: 0.95, green: 0.47, blue: 0.18, alpha: 1)
+        tabs.backgroundColor = UIColor(Theme.surface)
+        tabs.shadowColor = .separator
+        let normal = UIColor(Theme.muted)
+        let selected = UIColor(Theme.accent)
         for item in [tabs.stackedLayoutAppearance, tabs.inlineLayoutAppearance, tabs.compactInlineLayoutAppearance] {
             item.normal.iconColor = normal
             item.normal.titleTextAttributes = [.foregroundColor: normal]
@@ -23,8 +23,8 @@ struct MusikApp: App {
 
         let navigation = UINavigationBarAppearance()
         navigation.configureWithTransparentBackground()
-        navigation.titleTextAttributes = [.foregroundColor: UIColor.white]
-        navigation.largeTitleTextAttributes = [.foregroundColor: UIColor.white]
+        navigation.titleTextAttributes = [.foregroundColor: UIColor.label]
+        navigation.largeTitleTextAttributes = [.foregroundColor: UIColor.label]
         UINavigationBar.appearance().standardAppearance = navigation
         UINavigationBar.appearance().scrollEdgeAppearance = navigation
         UINavigationBar.appearance().compactAppearance = navigation
@@ -37,7 +37,6 @@ struct MusikApp: App {
                 .environmentObject(app.player)
                 .environmentObject(app.player.clock)
                 .environmentObject(app.offline)
-                .preferredColorScheme(.dark)
                 .tint(Theme.accent)
                 .onOpenURL { app.open($0) }
         }

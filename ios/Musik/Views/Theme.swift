@@ -1,17 +1,20 @@
 import SwiftUI
+import UIKit
 
-/// Warm editorial palette used across every screen. Black stays neutral while
-/// terracotta and sage appear as light, never as a brown wash over the UI.
+/// Dynamic colors also resolve in UIKit bar appearances.
 enum Theme {
-    static let background = Color(hex: 0x191512)
-    static let surface = Color(hex: 0x171310)
-    static let surfaceHigh = Color(hex: 0x241C17)
-    static let panel = Color(hex: 0x2B201A)
-    static let accent = Color(hex: 0xF1772D)
-    static let accentBright = Color(hex: 0xFF9A55)
-    static let cream = Color(hex: 0xF6E9DC)
+    static let background = Color(light: 0xFAF7F2, dark: 0x191512)
+    static let surface = Color(light: 0xFFFDFA, dark: 0x171310)
+    static let surfaceHigh = Color(light: 0xF1E9E0, dark: 0x241C17)
+    static let panel = Color(light: 0xF6EDE4, dark: 0x2B201A)
+    static let accent = Color(light: 0x963E0B, dark: 0xF1772D)
+    static let accentBright = Color(light: 0x883708, dark: 0xFF9A55)
+    static let cream = Color(light: 0x261A14, dark: 0xF6E9DC)
+    static let onAccent = Color(light: 0xFFFFFF, dark: 0x16100D)
+    static let playerLabel = Color(light: 0x211711, dark: 0xFFFFFF)
+    static let glass = Color(light: 0xFFFFFF, dark: 0x000000)
     static let teal = Color(hex: 0x678A70)
-    static let muted = Color(hex: 0xB7A69A)
+    static let muted = Color(light: 0x62544B, dark: 0xB7A69A)
     /// Liked heart: a warm scarlet that sits next to the orange accent.
     static let love = Color(hex: 0xF0453A)
 
@@ -23,7 +26,8 @@ enum Theme {
                            startRadius: 8, endRadius: 440)
             RadialGradient(colors: [teal.opacity(0.09), .clear], center: .bottomTrailing,
                            startRadius: 8, endRadius: 520)
-            LinearGradient(colors: [.clear, Color.black.opacity(0.32)], startPoint: .top, endPoint: .bottom)
+            LinearGradient(colors: [.clear, Color(light: 0xFFFFFF, dark: 0x000000).opacity(0.32)],
+                           startPoint: .top, endPoint: .bottom)
         }
         .ignoresSafeArea()
     }
@@ -70,12 +74,48 @@ struct WarmCardModifier: ViewModifier {
 }
 
 extension View {
+    /// Fade only the moving artwork. Controls and labels keep their full opacity.
+    func homeMistEdges() -> some View {
+        let sides = Gradient(stops: [
+            .init(color: .clear, location: 0),
+            .init(color: .white, location: 0.12),
+            .init(color: .white, location: 0.84),
+            .init(color: .clear, location: 1)
+        ])
+        return overlay { LightMistWash() }
+        .mask {
+            LinearGradient(gradient: sides, startPoint: .leading, endPoint: .trailing)
+                .mask(LinearGradient(gradient: sides, startPoint: .top, endPoint: .bottom))
+        }
+        .allowsHitTesting(false)
+    }
+
     func warmCard(radius: CGFloat = 24, padding: CGFloat = 16) -> some View {
         modifier(WarmCardModifier(radius: radius, padding: padding))
     }
 }
 
+private struct LightMistWash: View {
+    @Environment(\.colorScheme) private var scheme
+    var body: some View {
+        if scheme == .light {
+            LinearGradient(colors: [Theme.background.opacity(0.94), Theme.background.opacity(0.8),
+                                    Theme.background.opacity(0.32)],
+                           startPoint: .leading, endPoint: .trailing)
+        }
+    }
+}
+
 extension Color {
+    init(light: UInt32, dark: UInt32) {
+        self.init(uiColor: UIColor { traits in
+            let hex = traits.userInterfaceStyle == .dark ? dark : light
+            return UIColor(red: CGFloat((hex >> 16) & 255) / 255,
+                           green: CGFloat((hex >> 8) & 255) / 255,
+                           blue: CGFloat(hex & 255) / 255, alpha: 1)
+        })
+    }
+
     init(hex: UInt32) {
         self.init(.sRGB,
                   red: Double((hex >> 16) & 0xFF) / 255,
@@ -114,7 +154,7 @@ struct PrimaryButtonStyle: ButtonStyle {
                 LinearGradient(colors: [Theme.accentBright, Theme.accent], startPoint: .topLeading, endPoint: .bottomTrailing),
                 in: Capsule()
             )
-            .foregroundStyle(Color.black.opacity(0.88))
+            .foregroundStyle(Theme.onAccent)
             .tapTarget()
             .opacity(configuration.isPressed ? 0.8 : 1)
             .scaleEffect(configuration.isPressed ? 0.97 : 1)

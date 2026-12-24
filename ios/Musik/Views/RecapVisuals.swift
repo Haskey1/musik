@@ -112,7 +112,7 @@ struct RecapPoster: View {
             Spacer()
             Text("Так звучал мой \(String(recap.year))").font(.headline)
         }
-        .foregroundStyle(Theme.cream).padding(32)
+        .foregroundStyle(Color(hex: 0xF6E9DC)).padding(32)
         .frame(width: 390, height: 693, alignment: .leading)
         .background {
             ZStack {

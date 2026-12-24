@@ -81,7 +81,7 @@ struct MixCard: View {
                             .font(.caption2.weight(.bold))
                             .padding(.horizontal, 8).padding(.vertical, 4)
                             .background(Theme.accent, in: Capsule())
-                            .foregroundStyle(.black)
+                            .foregroundStyle(Theme.onAccent)
                             .padding(8)
                     }
                 }
@@ -232,7 +232,7 @@ struct TrackRow: View {
                                 ProgressView().controlSize(.small).padding(4).background(.black.opacity(0.7), in: Circle())
                             } else if offline.isSaved(track.id) {
                                 Image(systemName: "arrow.down.circle.fill").font(.caption)
-                                    .foregroundStyle(Theme.cream, .black.opacity(0.75)).padding(3)
+                                    .foregroundStyle(.white, .black.opacity(0.75)).padding(3)
                             }
                         }
                     VStack(alignment: .leading, spacing: 3) {
