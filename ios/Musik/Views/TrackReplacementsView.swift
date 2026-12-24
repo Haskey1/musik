@@ -114,11 +114,11 @@ struct TrackReplacementsView: View {
         }
         .collectionScreen("Замены треков")
         .refreshable { await load() }
-        .task(id: [phase == .active, tracks.contains(where: \.isWorking)]) {
+        .task(id: [phase == .active, tracks?.contains(where: \.isWorking) == true]) {
             guard phase == .active else { return }
             while !Task.isCancelled {
                 await load()
-                let delay = error != nil ? 60 : (tracks.contains(where: \.isWorking) ? 5 : 45)
+                let delay = error != nil ? 60 : (tracks?.contains(where: \.isWorking) == true ? 5 : 45)
                 do { try await Task.sleep(for: .seconds(delay)) } catch { return }
             }
         }

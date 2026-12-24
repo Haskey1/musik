@@ -239,7 +239,7 @@ struct LibraryView: View {
 
     @ViewBuilder
     private var favoritesSection: some View {
-        let favTracks = (favorites.tracks ?? []).map(\.asTrack).filter { matchesTrack($0) }
+        let favTracks = CatalogFilter(query, mode: .phrase).tracks((favorites.tracks ?? []).map(\.asTrack))
         Section("Песни") {
             ForEach(favTracks) { t in
                 TrackRow(track: t) { player.playMix("favorites", startTrackId: t.id) }

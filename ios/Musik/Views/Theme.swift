@@ -86,7 +86,7 @@ extension Color {
 }
 
 private struct MusikDisplay: ViewModifier {
-    @ScaledMetric(relativeTo: .largeTitle) private var size: CGFloat
+    @ScaledMetric private var size: CGFloat
 
     init(size: CGFloat) { _size = ScaledMetric(wrappedValue: size, relativeTo: .largeTitle) }
     func body(content: Content) -> some View { content.font(.display(size)) }
