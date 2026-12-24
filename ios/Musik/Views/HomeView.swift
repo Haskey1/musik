@@ -43,6 +43,8 @@ struct HomeView: View {
             }
             .padding(.bottom, 24)
         }
+        .scrollContentBackground(.hidden)
+        .background(CollectionStyle.backdrop)
         .resetScrollOnReselect(tab: 0)
         .refreshable {
             await morning.refresh(app.api)
@@ -66,8 +68,6 @@ struct HomeView: View {
             Task { await loadRecapAvailability() }
         }) { YearRecapView() }
         .navigationBarHidden(true)
-        // No navigation bar here, so give the status bar its own backdrop:
-        // otherwise shelf titles scroll right under the clock.
     }
 
     // MARK: Header
