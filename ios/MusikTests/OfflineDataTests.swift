@@ -204,6 +204,14 @@ final class OfflineDataTests: XCTestCase {
         XCTAssertNotEqual(small, .init(trackId: 1, size: 96, server: "b", photo: nil, alternate: nil))
     }
 
+    func testOpeningPlayerPreviewRequiresSameTrackServerAndRevision() {
+        let key = ArtworkView.LoadKey(trackId: 7, size: 96, server: "a", photo: nil, alternate: nil, revision: "v2")
+        XCTAssertTrue(key.matchesPlayer(track: 7, server: "a", revision: "v2"))
+        XCTAssertFalse(key.matchesPlayer(track: 9, server: "a", revision: "v2"))
+        XCTAssertFalse(key.matchesPlayer(track: 7, server: "b", revision: "v2"))
+        XCTAssertFalse(key.matchesPlayer(track: 7, server: "a", revision: nil))
+    }
+
     func testCredentialMigrationAndFailedUpdate() {
         var old: String? = "legacy fixture"
         var persisted: String?

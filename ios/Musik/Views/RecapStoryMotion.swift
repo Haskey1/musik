@@ -4,7 +4,16 @@ private struct RecapPauseKey: EnvironmentKey {
     static let defaultValue = false
 }
 
+private struct RecapDriftClockKey: EnvironmentKey {
+    static let defaultValue = RecapClock(now: Date(timeIntervalSinceReferenceDate: 0))
+}
+
 extension EnvironmentValues {
+    var recapDriftClock: RecapClock {
+        get { self[RecapDriftClockKey.self] }
+        set { self[RecapDriftClockKey.self] = newValue }
+    }
+
     var recapPaused: Bool {
         get { self[RecapPauseKey.self] }
         set { self[RecapPauseKey.self] = newValue }
@@ -29,6 +38,10 @@ struct RecapClock {
 
     func elapsed(_ now: Date) -> Double {
         max(0, (frozen ?? now).timeIntervalSince(start))
+    }
+
+    func animationDate(_ now: Date) -> Date {
+        Date(timeIntervalSinceReferenceDate: elapsed(now))
     }
 
     static func ramp(_ x: Double) -> Double {

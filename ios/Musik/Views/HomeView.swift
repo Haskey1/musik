@@ -403,7 +403,7 @@ private struct RadioCard: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @EnvironmentObject var player: PlayerController
     @ObservedObject var morning: MorningStore
-    @State private var page = 1
+    @State private var page: Int? = 1
     @StateObject private var mistInput = HomeMistInput()
     @State private var mistVisible = true
     @AppStorage("morning.seen") private var seen = ""
@@ -439,16 +439,32 @@ private struct RadioCard: View {
                 if let recapYear {
                     YearRecapBanner(year: recapYear, open: openRecap)
                 }
-                TabView(selection: $page) {
-                    MorningCard(store: morning, fallbackArtist: heroArtist)
-                        .radioPageTransition(reduceMotion: reduceMotion)
-                        .tag(0)
-                    radio.radioPageTransition(reduceMotion: reduceMotion).tag(1)
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 0) {
+                        MorningCard(store: morning, fallbackArtist: heroArtist, motion: mistInput.portrait)
+                            .radioPageTransition(reduceMotion: reduceMotion)
+                            .id(0)
+                        radio
+                            .radioPageTransition(reduceMotion: reduceMotion)
+                            .id(1)
+                    }
+                    .scrollTargetLayout()
+                    .onGeometryChange(for: CGFloat.self) { proxy in
+                        let x = proxy.frame(in: .scrollView(axis: .horizontal)).minX
+                        return HomeMistInput.Frame.progress(offset: -x, pageWidth: proxy.size.width / 2)
+                    } action: { progress in
+                        mistInput.pageProgress = progress
+                    }
                 }
-                .tabViewStyle(.page(indexDisplayMode: .never))
+                .scrollTargetBehavior(.paging)
+                .defaultScrollAnchor(.trailing)
+                .scrollPosition(id: $page, anchor: .center)
                 .frame(height: cardHeight)
-                .coordinateSpace(name: "radioPager")
-                .onChange(of: page) { if $0 == 0 { seen = morning.signature } }
+                .onChange(of: page) { previous, current in
+                    guard let current else { return }
+                    if current == 0 { seen = morning.signature }
+                    if previous != nil && mistVisible { Haptics.tap() }
+                }
                 .onChange(of: morning.signature) { if page == 0 { seen = $0 } }
             }
             .background {
@@ -457,11 +473,14 @@ private struct RadioCard: View {
                     .mask {
                         LinearGradient(stops: [
                             .init(color: .clear, location: 0),
-                            .init(color: .white, location: 0.14),
-                            .init(color: .white, location: 0.81),
+                            .init(color: .white.opacity(0.16), location: 0.05),
+                            .init(color: .white, location: 0.22),
+                            .init(color: .white, location: 0.76),
+                            .init(color: .white.opacity(0.16), location: 0.95),
                             .init(color: .clear, location: 1)
                         ], startPoint: .top, endPoint: .bottom)
                     }
+                    .padding(.vertical, -HomeMistInput.bleed)
             }
             .contentShape(Rectangle())
             .simultaneousGesture(SpatialTapGesture().onEnded { tap in
@@ -500,7 +519,8 @@ private struct RadioCard: View {
 
     private var radio: some View {
             ZStack(alignment: .leading) {
-                RadioArtistBackdrop(presentation: backdrop, artist: heroArtist, loaded: loaded)
+                RadioArtistBackdrop(presentation: backdrop, artist: heroArtist, loaded: loaded,
+                                    motion: mistInput.portrait)
                     .allowsHitTesting(false)
 
                 VStack(alignment: .leading, spacing: 12) {
@@ -542,7 +562,8 @@ private struct RadioCard: View {
                     .disabled(player.busy)
 
                     if radioOn, let track = player.current {
-                        MarqueeText(text: "\(track.displayArtist) · \(track.displayTitle)", font: .caption)
+                        MarqueeText(text: "\(track.displayArtist) · \(track.displayTitle)", font: .caption,
+                                    active: animate && mistVisible && page == 1)
                             .foregroundStyle(Theme.playerLabel.opacity(0.86))
                             .shadow(color: Theme.glass.opacity(0.85), radius: 3)
                     }
@@ -579,18 +600,19 @@ private struct RadioCard: View {
 
 private extension View {
     func radioPageTransition(reduceMotion: Bool) -> some View {
-        visualEffect { content, proxy in
-            let x = proxy.frame(in: .named("radioPager")).minX
-            let progress = reduceMotion ? 0 : min(1, abs(x) / max(1, proxy.size.width))
-            return content
-                .scaleEffect(1 - 0.075 * progress, anchor: .bottom)
-                .opacity(1 - 0.48 * Double(progress))
-                .offset(y: 12 * progress)
-        }
+        containerRelativeFrame([.horizontal, .vertical])
+            .scrollTransition(.interactive, axis: .horizontal) { content, phase in
+                let progress = reduceMotion ? 0 : abs(Double(phase.value))
+                return content
+                    .scaleEffect(1 - 0.10 * CGFloat(progress), anchor: .bottom)
+                    .opacity(1 - 0.62 * progress)
+                    .offset(y: 14 * CGFloat(progress))
+            }
     }
 }
 
 private struct MoodHeroButtonStyle: ButtonStyle {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let color: Color
 
     func makeBody(configuration: Configuration) -> some View {
@@ -615,7 +637,7 @@ private struct MoodHeroButtonStyle: ButtonStyle {
             }
             .overlay(Capsule().stroke(Color.white.opacity(0.12)))
             .foregroundStyle(.white)
-            .scaleEffect(configuration.isPressed ? 0.96 : 1)
+            .scaleEffect(configuration.isPressed && !reduceMotion ? 0.96 : 1)
     }
 }
 

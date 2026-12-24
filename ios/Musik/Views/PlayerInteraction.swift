@@ -49,6 +49,21 @@ enum PlayerMotionActivity {
     }
 }
 
+enum LyricsTiming {
+    /// LRC timestamps are sorted; at equal timestamps the final line wins.
+    static func activeIndex(in lines: [(time: Double, text: String)], position: Double) -> Int? {
+        guard position.isFinite else { return nil }
+        var low = 0
+        var high = lines.count
+        while low < high {
+            let mid = low + (high - low) / 2
+            if lines[mid].time <= position + 0.3 { low = mid + 1 }
+            else { high = mid }
+        }
+        return low == 0 ? nil : low - 1
+    }
+}
+
 struct ScrubDraft {
     let occurrence: Int
     var fraction: Double

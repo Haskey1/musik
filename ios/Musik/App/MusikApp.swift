@@ -72,6 +72,7 @@ struct MainView: View {
     @EnvironmentObject var player: PlayerController
     @StateObject private var radioBackdrop = RadioBackdropPresentation()
     @State private var showPlayer = false
+    @State private var openingCover: PlayerCoverPreview?
     @State private var playerPresentation = PlayerPresentation()
     @State private var reopenPlayer = false
     @Namespace private var playerZoom
@@ -81,7 +82,7 @@ struct MainView: View {
     var body: some View {
         TabView(selection: $selection) {
             tab(0) {
-                HomeView(animateRadio: selection == 0 && paths[0].isEmpty && !showPlayer,
+                HomeView(animateRadio: selection == 0 && paths[0].isEmpty && !playerPresentation.sheetInFlight,
                          radioBackdrop: radioBackdrop)
             }
                 .tabItem { Label("Главная", systemImage: "house.fill") }
@@ -132,7 +133,7 @@ struct MainView: View {
     }
 
     private var playerSheet: some View {
-        NowPlayingView { route in
+        NowPlayingView(openingCover: openingCover) { route in
             guard showPlayer else { return }
             // Start the destination's data and photo tasks while the sheet closes.
             push(.init(route: route, tab: selection))
@@ -141,15 +142,17 @@ struct MainView: View {
         .musikPlayerZoom(tab: playerPresentation.sourceTab, namespace: playerZoom, destination: true)
     }
 
-    private func openPlayer(sourceTab: Int?) {
+    private func openPlayer(sourceTab: Int?, preview: PlayerCoverPreview? = nil) {
         guard playerPresentation.begin(sourceTab: reduceMotion ? nil : sourceTab, originTab: selection) else {
             if !showPlayer { reopenPlayer = true }
             return
         }
+        openingCover = preview
         showPlayer = true
     }
 
     private func playerDidDismiss() {
+        openingCover = nil
         if let destination = playerPresentation.didDismiss() { push(destination) }
         if reopenPlayer {
             reopenPlayer = false
@@ -188,9 +191,9 @@ struct MainView: View {
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             if player.current != nil {
-                MiniPlayer(active: selection == index && !showPlayer,
+                MiniPlayer(active: selection == index && !playerPresentation.sheetInFlight,
                            sourceTab: selection == index && !reduceMotion ? index : nil,
-                           zoomNamespace: playerZoom) { openPlayer(sourceTab: index) }
+                           zoomNamespace: playerZoom) { openPlayer(sourceTab: index, preview: $0) }
                     .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
             }
         }

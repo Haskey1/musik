@@ -76,6 +76,7 @@ final class MorningStore: ObservableObject {
 struct MorningCard: View {
     @ObservedObject var store: MorningStore
     let fallbackArtist: String?
+    let motion: HomeMistInput.PortraitMotion
     @ObservedObject private var photos = ArtistPhotos.shared
     @StateObject private var backdrop = RadioBackdropPresentation()
     @State private var artists: [String] = []
@@ -130,7 +131,7 @@ struct MorningCard: View {
         .foregroundStyle(Theme.cream)
         .background {
             RadioArtistBackdrop(presentation: backdrop, artist: artists.first ?? fallbackArtist,
-                                loaded: store.today != nil)
+                                loaded: store.today != nil, motion: motion)
                 .allowsHitTesting(false)
         }
         .task(id: candidates) {

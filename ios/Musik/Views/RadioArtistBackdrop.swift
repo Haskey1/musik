@@ -13,6 +13,7 @@ struct RadioArtistBackdrop: View {
 
     let artist: String?
     let loaded: Bool
+    let motion: HomeMistInput.PortraitMotion
 
     private var portraitSource: RadioBackdropPresentation.PortraitSource? {
         if let url = photos.fullURL(for: artist, api: ImageLoader.shared.api) { return .photo(url) }
@@ -37,6 +38,7 @@ struct RadioArtistBackdrop: View {
                     }
                     .frame(width: width, height: size.height, alignment: .bottom)
                     .position(x: size.width * 0.76, y: size.height * 0.5)
+                    .modifier(PortraitParallax(motion: motion, span: min(size.width, size.height)))
                     .frame(width: size.width, height: size.height)
                     .clipped()
                     .mask {
@@ -53,6 +55,16 @@ struct RadioArtistBackdrop: View {
             guard let source = portraitSource else { return }
             await presentation.loadPortrait(from: source, animated: !reduceMotion)
         }
+    }
+}
+
+private struct PortraitParallax: ViewModifier {
+    @ObservedObject var motion: HomeMistInput.PortraitMotion
+    let span: CGFloat
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func body(content: Content) -> some View {
+        content.offset(reduceMotion ? .zero : HomeMistInput.Frame.portraitOffset(tilt: motion.tilt, span: span))
     }
 }
 

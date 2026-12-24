@@ -137,8 +137,11 @@ final class YearRecapTests: XCTestCase {
         let start = Date(timeIntervalSinceReferenceDate: 100)
         var clock = RecapClock(now: start)
         clock.pause(true, at: start.addingTimeInterval(2))
+        let held = clock.animationDate(start.addingTimeInterval(2))
         XCTAssertEqual(clock.elapsed(start.addingTimeInterval(9)), 2)
+        XCTAssertEqual(clock.animationDate(start.addingTimeInterval(9)), held)
         clock.pause(false, at: start.addingTimeInterval(10))
+        XCTAssertEqual(clock.animationDate(start.addingTimeInterval(10)), held)
         XCTAssertEqual(clock.elapsed(start.addingTimeInterval(11)), 3)
     }
 

@@ -4,12 +4,19 @@ import UIKit
 
 /// The current cover becomes ambient light behind the player. Its dominant hue
 /// supplies the glow, while a heavily blurred copy gives the background depth.
-/// A fixed dark veil keeps controls readable regardless of the artwork.
+/// The mini player prepares the first frame before the zoom starts.
 struct CoverBackdrop: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorScheme) private var scheme
     let trackId: Int?
     @State private var artwork: PlayerBackdropArtwork?
+    @State private var preparedID: Int?
+
+    init(trackId: Int?, preview: PlayerCoverPreview?) {
+        self.trackId = trackId
+        _artwork = State(initialValue: preview?.background)
+        _preparedID = State(initialValue: preview?.key.trackId)
+    }
 
     var body: some View {
         ZStack {
@@ -44,6 +51,7 @@ struct CoverBackdrop: View {
         .allowsHitTesting(false)
         .accessibilityHidden(true)
         .task(id: trackId) {
+            guard preparedID != trackId else { return }
             var prepared: PlayerBackdropArtwork?
             if let trackId, let source = await CoverColor.thumbnail(for: trackId), !Task.isCancelled {
                 prepared = await Task.detached(priority: .utility) {
@@ -51,13 +59,26 @@ struct CoverBackdrop: View {
                 }.value
             }
             guard !Task.isCancelled else { return }
+            preparedID = trackId
             withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.45)) { artwork = prepared }
         }
     }
 }
 
+struct PlayerCoverPreview {
+    let key: ArtworkView.LoadKey
+    let image: UIImage
+    fileprivate let background: PlayerBackdropArtwork
+
+    static func prepare(key: ArtworkView.LoadKey, image: UIImage) async -> PlayerCoverPreview {
+        await Task.detached(priority: .utility) {
+            PlayerCoverPreview(key: key, image: image, background: PlayerBackdropArtwork.prepare(image))
+        }.value
+    }
+}
+
 /// Small, pre-blurred covers keep full-screen blur passes out of the sheet animation.
-private final class PlayerBackdropArtwork {
+fileprivate final class PlayerBackdropArtwork {
     private static let cache: NSCache<UIImage, PlayerBackdropArtwork> = {
         let cache = NSCache<UIImage, PlayerBackdropArtwork>()
         cache.countLimit = 48

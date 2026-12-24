@@ -5,7 +5,12 @@ struct MiniPlayer: View {
     var active = true
     var sourceTab: Int? = nil
     var zoomNamespace: Namespace.ID? = nil
-    let open: () -> Void
+    let open: (PlayerCoverPreview?) -> Void
+    @State private var preview: PlayerCoverPreview?
+
+    private func expand() {
+        open(preview?.key.trackId == player.current?.id ? preview : nil)
+    }
 
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -15,9 +20,14 @@ struct MiniPlayer: View {
             VStack(spacing: 0) {
                 let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 2)) : AnyLayout(HStackLayout(spacing: 0))
                 layout {
-                    Button(action: open) {
+                    Button(action: expand) {
                         HStack(spacing: 12) {
-                            ArtworkView(trackId: track.id, size: 96, fallback: track.displayTitle, cornerRadius: 8)
+                            ArtworkView(trackId: track.id, size: 96, fallback: track.displayTitle, cornerRadius: 8,
+                                        onLoaded: { image, key in
+                                let prepared = await PlayerCoverPreview.prepare(key: key, image: image)
+                                guard !Task.isCancelled, player.current?.id == track.id else { return }
+                                preview = prepared
+                            })
                                 .frame(width: 44, height: 44)
                                 .musikPlayerZoom(tab: sourceTab, namespace: zoomNamespace)
                             VStack(alignment: .leading, spacing: 2) {
@@ -35,7 +45,7 @@ struct MiniPlayer: View {
                     }
                     .buttonStyle(.plain)
                     .accessibilityHint("Открывает плеер")
-                    .modifier(PlayerSwipe(threshold: 60, onTap: open))
+                    .modifier(PlayerSwipe(threshold: 60, onTap: expand))
                     HStack(spacing: 12) {
                         Button {
                             player.userTogglePlayback()

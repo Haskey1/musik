@@ -147,19 +147,16 @@ struct ArtistHero: View {
     }
 
     private func load() async {
-        if let hit = ImageLoader.shared.cached(photo) {
-            image = hit
-        } else if let loaded = await ImageLoader.shared.image(photo) {
-            withAnimation(.easeOut(duration: 0.35)) { image = loaded }
-        }
-        guard let image else { return }
+        let result = await ImageLoader.shared.result(for: photo)
+        guard !Task.isCancelled, let image = result.image else { return }
+        withAnimation(reduceMotion || result.cached ? nil : .easeOut(duration: 0.35)) { self.image = image }
         let picked = await Task.detached(priority: .utility) { CoverColor.dominant(in: image) }.value
-        if let picked {
+        if let picked, !Task.isCancelled {
             let dark = picked.withBrightness(factor: 0.72)
             var hue: CGFloat = 0, saturation: CGFloat = 0
             picked.getHue(&hue, saturation: &saturation, brightness: nil, alpha: nil)
             let light = UIColor(hue: hue, saturation: saturation * 0.14, brightness: 0.97, alpha: 1)
-            withAnimation(.easeInOut(duration: 0.5)) {
+            withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.5)) {
                 tint = Color(uiColor: UIColor { $0.userInterfaceStyle == .dark ? dark : light })
             }
         }

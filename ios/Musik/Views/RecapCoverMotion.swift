@@ -117,6 +117,7 @@ struct RecapCoverDrift: ViewModifier {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scene
     @Environment(\.recapPaused) private var paused
+    @Environment(\.recapDriftClock) private var driftClock
 
     private static func phase(at date: Date) -> Double {
         date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 8.0) * 2 * .pi / 8.0
@@ -130,8 +131,9 @@ struct RecapCoverDrift: ViewModifier {
     func body(content: Content) -> some View {
         TimelineView(.animation(minimumInterval: 1.0 / 60, paused: reduceMotion || paused || scene != .active)) { timeline in
             let amount: Double = reduceMotion ? 0 : 1
-            let phase = Self.phase(at: timeline.date)
-            let offset = Self.offset(at: timeline.date)
+            let date = driftClock.animationDate(timeline.date)
+            let phase = Self.phase(at: date)
+            let offset = Self.offset(at: date)
             content
                 .scaleEffect(1 + CGFloat(amount * 0.025 * (1 + sin(phase))))
                 .rotation3DEffect(.degrees(amount * 8 * sin(phase)),

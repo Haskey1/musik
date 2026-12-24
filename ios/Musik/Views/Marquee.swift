@@ -9,6 +9,8 @@ struct MarqueeText: View {
     let text: String
     var font: Font = .subheadline
     var centered = false
+    var active = true
+    @Environment(\.scenePhase) private var scene
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     @State private var textWidth: CGFloat = 0
@@ -58,11 +60,12 @@ struct MarqueeText: View {
                     .init(color: overflow > 1 ? .clear : .black, location: 1),
                 ], startPoint: .leading, endPoint: .trailing)
             )
-            .task(id: "\(text)|\(Int(textWidth))|\(Int(boxWidth))") { await run() }
+            .task(id: "\(text)|\(Int(textWidth))|\(Int(boxWidth))|\(active && scene == .active)") { await run() }
     }
 
     private func run() async {
-        offset = 0
+        guard active, scene == .active else { return }
+        withTransaction(Transaction(animation: nil)) { offset = 0 }
         guard overflow > 1 else { return }
         let distance = overflow + 16
         let seconds = Double(distance) / 30

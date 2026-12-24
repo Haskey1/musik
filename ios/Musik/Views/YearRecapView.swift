@@ -177,6 +177,7 @@ struct YearRecapView: View {
     @State private var coverDeparture: RecapCoverDeparture?
     @State private var coverFlight: RecapCoverFlight?
     @State private var coverLightAt = Date()
+    @State private var driftClock = RecapClock()
 
     private var pages: [RecapPage] { recap?.pages ?? [] }
     private var page: RecapPage { pages.indices.contains(index) ? pages[index] : .intro }
@@ -332,6 +333,10 @@ struct YearRecapView: View {
             RecapShareSheet(image: item.image)
         }
         .environment(\.recapPaused, paused || holding || scene != .active)
+        .environment(\.recapDriftClock, driftClock)
+        .onChange(of: recapTicks, initial: true) { _, running in
+            driftClock.pause(!running, at: Date())
+        }
         .coordinateSpace(name: RecapCoverLayout.coordinateSpace)
         .onPreferenceChange(RecapCoverLayoutKey.self) { layout in
             coverLayout = layout
@@ -872,7 +877,7 @@ struct YearRecapView: View {
             previous = flight.rect(at: earlier)
         } else if let settled = coverLayout.visibleFrame(for: page) {
             func frame(at time: Date) -> CGRect {
-                let drift = reduceMotion || page == .tracks ? .zero : RecapCoverDrift.offset(at: time)
+                let drift = reduceMotion || page == .tracks ? .zero : RecapCoverDrift.offset(at: driftClock.animationDate(time))
                 return settled.offsetBy(dx: drift.width, dy: drift.height)
             }
             rect = frame(at: date)

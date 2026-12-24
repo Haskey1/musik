@@ -20,20 +20,24 @@ final class ImageLoader: @unchecked Sendable {
         "\(generation.uuidString)|\(scope)|\(url.absoluteString)"
     }
 
-    func cached(_ url: URL) -> UIImage? {
-        guard let api else { return nil }
-        let scope = api.artworkScope(url)
-        return lock.withLock { cache.object(forKey: key(url, scope: scope) as NSString) }
+    func image(_ url: URL) async -> UIImage? {
+        await result(for: url).image
     }
 
-    func image(_ url: URL) async -> UIImage? {
-        guard !Task.isCancelled, let api else { return nil }
+    // Resolving the scope can read Keychain and cookies. Keep it off the main
+    // actor, even for memory hits, and use the same scope for the request.
+    func result(for url: URL) async -> (image: UIImage?, cached: Bool) {
+        guard !Task.isCancelled, let api else { return (nil, false) }
         let scope = api.artworkScope(url)
-        return await image(url, scope: scope) {
+        if let hit = lock.withLock({ cache.object(forKey: key(url, scope: scope) as NSString) }) {
+            return (Task.isCancelled ? nil : hit, true)
+        }
+        let loaded = await image(url, scope: scope) {
             let data = try await api.data(from: url)
             guard api.artworkScope(url) == scope else { throw CancellationError() }
             return data
         }
+        return (loaded, false)
     }
 
     func image(_ url: URL, scope: String, fetch: @escaping @Sendable () async throws -> Data) async -> UIImage? {
@@ -93,13 +97,18 @@ struct ArtworkView: View {
     var cornerRadius: CGFloat = 10
     var photo: URL? = nil
     var alternate: URL? = nil
+    var preview: UIImage? = nil
+    var onLoaded: (@MainActor (UIImage, LoadKey) async -> Void)? = nil
 
     @EnvironmentObject private var app: AppState
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var artworkVersions: [Int: String] = [:]
     private var revision: String? { trackId.flatMap { artworkVersions[$0] } }
     @State private var image: UIImage?
 
     var body: some View {
+        let key = LoadKey(trackId: trackId, size: size, server: app.settings.baseURL,
+                          photo: photo, alternate: alternate, revision: revision)
         // A square frame first, the picture laid over it and clipped: a wide or tall
         // cover (some files carry a whole collage) fills the square instead of
         // stretching the row and spilling over the text next to it.
@@ -111,7 +120,11 @@ struct ArtworkView: View {
             .onReceive(OfflineStore.shared.$artworkRevisions) { versions in
                 artworkVersions = versions
             }
-            .task(id: LoadKey(trackId: trackId, size: size, server: app.settings.baseURL, photo: photo, alternate: alternate, revision: revision)) { await load() }
+            .task(id: key) {
+                await load()
+                guard !Task.isCancelled, let image, let onLoaded else { return }
+                await onLoaded(image, key)
+            }
     }
 
     struct LoadKey: Hashable {
@@ -121,12 +134,16 @@ struct ArtworkView: View {
         let photo: URL?
         let alternate: URL?
         var revision: String? = nil
+
+        func matchesPlayer(track: Int, server: String, revision: String?) -> Bool {
+            trackId == track && self.server == server && self.revision == revision && photo == nil && alternate == nil
+        }
     }
 
     @ViewBuilder
     private var content: some View {
         ZStack {
-            if let image {
+            if let image = image ?? preview {
                 Image(uiImage: image)
                     .resizable()
                     .scaledToFill()
@@ -148,12 +165,10 @@ struct ArtworkView: View {
     @MainActor private func load() async {
         image = nil
         if let photo {
-            if let hit = ImageLoader.shared.cached(photo) {
-                image = hit
-                return
-            }
-            if let loaded = await ImageLoader.shared.image(photo), !Task.isCancelled {
-                withAnimation(.easeOut(duration: 0.25)) { image = loaded }
+            let result = await ImageLoader.shared.result(for: photo)
+            guard !Task.isCancelled else { return }
+            if let loaded = result.image {
+                withAnimation(reduceMotion || result.cached ? nil : .easeOut(duration: 0.25)) { image = loaded }
                 return
             }
         }
@@ -169,11 +184,9 @@ struct ArtworkView: View {
             if !Task.isCancelled { image = local }
             return
         }
-        if let hit = ImageLoader.shared.cached(url) {
-            image = hit
-            return
-        }
-        var loaded = await ImageLoader.shared.image(url)
+        let result = await ImageLoader.shared.result(for: url)
+        guard !Task.isCancelled else { return }
+        var loaded = result.image
         if loaded == nil, !Task.isCancelled, revision != nil {
             loaded = await OfflineStore.savedArtwork(trackId, size: size)
         }
@@ -181,6 +194,6 @@ struct ArtworkView: View {
             loaded = await ImageLoader.shared.image(alternate)
         }
         guard !Task.isCancelled else { return }
-        withAnimation(.easeOut(duration: 0.25)) { image = loaded }
+        withAnimation(reduceMotion || result.cached ? nil : .easeOut(duration: 0.25)) { image = loaded }
     }
 }

@@ -3,6 +3,16 @@ import XCTest
 @testable import Musik
 
 final class PlayerInteractionTests: XCTestCase {
+    func testLyricsTimingHandlesLeadInDuplicateTimesAndBackwardSeek() {
+        let lines = [(time: 1.0, text: "A"), (time: 2.0, text: "B"), (time: 2.0, text: "C")]
+        XCTAssertNil(LyricsTiming.activeIndex(in: [], position: 0))
+        XCTAssertNil(LyricsTiming.activeIndex(in: lines, position: 0.6))
+        XCTAssertEqual(LyricsTiming.activeIndex(in: lines, position: 1.71), 2)
+        XCTAssertEqual(LyricsTiming.activeIndex(in: lines, position: 30), 2)
+        XCTAssertEqual(LyricsTiming.activeIndex(in: lines, position: 1), 0)
+        XCTAssertNil(LyricsTiming.activeIndex(in: lines, position: .nan))
+    }
+
     func testArtistRefreshSkipsIdenticalCatalogAndHandlesRemoval() async {
         let tracks = [Track(id: 1, album: "A"), Track(id: 2, album: "A")]
         let same = await ArtistDetailView.changedAlbums(for: "Artist", tracks: tracks, previous: tracks)

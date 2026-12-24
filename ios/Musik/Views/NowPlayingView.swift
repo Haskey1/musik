@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct NowPlayingView: View {
+    let openingCover: PlayerCoverPreview?
     let openDetail: (Route) -> Void
     enum Pane: String, CaseIterable, Identifiable {
         case queue = "Дальше"
@@ -17,7 +18,7 @@ struct NowPlayingView: View {
 
     @State private var pane: Pane = .queue
     @State private var showEqualizer = false
-    @State private var coverPull: CGFloat = 0
+    @State private var coverPull = PlayerPull()
     @Environment(\.scenePhase) private var phase
     @GestureState private var draggingLyrics = false
     @State private var resumeFollow: UUID?
@@ -25,7 +26,7 @@ struct NowPlayingView: View {
 
     var body: some View {
         ZStack {
-            CoverBackdrop(trackId: player.current?.id)
+            CoverBackdrop(trackId: player.current?.id, preview: matchingCover)
             if let track = player.current {
                 GeometryReader { geo in
                 ScrollViewReader { scroller in
@@ -44,7 +45,8 @@ struct NowPlayingView: View {
                                     scroller.scrollTo("pane", anchor: .top)
                                 }
                             }
-                            ArtworkView(trackId: track.id, size: 640, fallback: track.displayTitle, cornerRadius: 28)
+                            ArtworkView(trackId: track.id, size: 640, fallback: track.displayTitle, cornerRadius: 28,
+                                        preview: matchingCover?.image)
                                 .overlay(RoundedRectangle(cornerRadius: 28).stroke(Theme.playerLabel.opacity(0.12)))
                                 .shadow(color: .black.opacity(0.5), radius: 32, y: 18)
                                 // shrinks only while the listener has paused; the short pause
@@ -97,7 +99,11 @@ struct NowPlayingView: View {
                     lyricFollow.reset()
                 }
                 .onChange(of: phase) { scene in
+                    if scene != .active { coverPull.offset = 0 }
                     resumeFollow = scene == .active && pane == .lyrics && lyricFollow.following.suspended ? UUID() : nil
+                }
+                .onChange(of: reduceMotion) { _, reduced in
+                    if reduced { coverPull.offset = 0 }
                 }
                 .onPreferenceChange(ActiveLyricsLine.self) { line in
                     guard let line, pane == .lyrics, line.id.trackId == track.id else { return }
@@ -127,15 +133,22 @@ struct NowPlayingView: View {
                 }
             }
         }
-        .offset(y: coverPull)
+        .modifier(PlayerPullOffset(pull: coverPull))
         .presentationBackground(.clear)
         .tint(Theme.playerLabel)
         .overlay(alignment: .top) { ToastView().padding(.top, 62) }
         .sheet(isPresented: $showEqualizer) { EqualizerView() }
     }
 
+    private var matchingCover: PlayerCoverPreview? {
+        guard let openingCover, let id = player.current?.id,
+              openingCover.key.matchesPlayer(track: id, server: app.settings.baseURL,
+                                             revision: offline.artworkRevisions[id]) else { return nil }
+        return openingCover
+    }
+
     private func pullCover(_ distance: CGFloat) {
-        if !reduceMotion { coverPull = min(140, distance * 0.65) }
+        if !reduceMotion { coverPull.offset = min(140, distance * 0.65) }
     }
 
     private func finishPull(_ close: Bool) {
@@ -143,7 +156,7 @@ struct NowPlayingView: View {
             dismiss()
         } else {
             withAnimation(reduceMotion ? nil : .spring(duration: 0.28, bounce: 0.08)) {
-                coverPull = 0
+                coverPull.offset = 0
             }
         }
     }
@@ -267,7 +280,7 @@ struct NowPlayingView: View {
                 if typeSize >= .xxLarge || reduceMotion {
                     Text(track.displayTitle).musikDisplay(20).fixedSize(horizontal: false, vertical: true)
                 } else {
-                    MarqueeText(text: track.displayTitle, font: .display(20))
+                    MarqueeText(text: track.displayTitle, font: .display(20), active: !showEqualizer)
                 }
                 let metadataLayout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0)) : AnyLayout(HStackLayout(spacing: 5))
                 metadataLayout {
@@ -489,6 +502,17 @@ struct NowPlayingView: View {
     }
 }
 
+// Observe the drag at the outer transform only. The queue, artwork and
+// transport controls do not need to rebuild for every finger position.
+@Observable private final class PlayerPull {
+    var offset: CGFloat = 0
+}
+
+private struct PlayerPullOffset: ViewModifier {
+    let pull: PlayerPull
+    func body(content: Content) -> some View { content.offset(y: pull.offset) }
+}
+
 private struct CensoredTrackButton: View {
     @EnvironmentObject var app: AppState
     @EnvironmentObject var player: PlayerController
@@ -637,7 +661,7 @@ struct LyricsView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @EnvironmentObject var app: AppState
     @EnvironmentObject var player: PlayerController
-    @EnvironmentObject var clock: PlaybackClock
+    @State private var activeIndex: Int?
     let trackId: Int
 
     @State private var lyrics: Lyrics?
@@ -656,7 +680,8 @@ struct LyricsView: View {
                 ProgressView().frame(maxWidth: .infinity)
             } else if !lines.isEmpty {
                 let active = activeIndex
-                ForEach(Array(lines.enumerated()), id: \.offset) { i, line in
+                ForEach(lines.indices, id: \.self) { i in
+                    let line = lines[i]
                     let id = LyricsLineID(trackId: trackId, index: i)
                     Text(line.text.isEmpty ? "♪" : line.text)
                         .font(.title3.weight(.semibold))
@@ -687,10 +712,10 @@ struct LyricsView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, 24)
         .task(id: [trackId, retry]) { await load() }
-    }
-
-    private var activeIndex: Int? {
-        lines.lastIndex { $0.time <= clock.position + 0.3 }
+        .onReceive(player.clock.$position) { position in
+            let index = LyricsTiming.activeIndex(in: lines, position: position)
+            if activeIndex != index { activeIndex = index }
+        }
     }
 
     private func load() async {
@@ -699,6 +724,7 @@ struct LyricsView: View {
             lyricsTrack = id
             lyrics = nil
             lines = []
+            activeIndex = nil
             lyricsIssue = nil
         }
         loading = lyrics == nil
@@ -709,6 +735,7 @@ struct LyricsView: View {
         if let value = try? result.get() {
             lyrics = value
             lines = Self.parseLRC(value.syncedLyrics ?? "")
+            activeIndex = LyricsTiming.activeIndex(in: lines, position: player.clock.position)
         }
     }
 
@@ -759,7 +786,7 @@ private struct TrackInfoLine: View {
             .foregroundStyle(Theme.playerLabel.opacity(0.86))
             .shadow(color: Theme.glass.opacity(0.6), radius: 2, y: 1)
             .multilineTextAlignment(.leading)
-            .lineLimit(2)
+            .lineLimit(2, reservesSpace: true)
             .opacity(text.isEmpty ? 0 : 1)
             .task(id: key) {
                 if let hit = Self.cache[key] { text = hit; return }
@@ -882,22 +909,36 @@ struct GlassChipStyle: ButtonStyle {
 private struct PlayerScreenLayout: Layout {
     let viewportHeight: CGFloat
 
-    private struct Metrics {
+    struct Metrics {
         let sizes: [CGSize]
         let gaps: [CGFloat]
         let height: CGFloat
     }
 
-    private func metrics(width: CGFloat, subviews: Subviews) -> Metrics {
+    struct Cache {
+        var width: CGFloat = 0
+        var viewport: CGFloat = 0
+        var layout: Metrics?
+    }
+
+    func makeCache(subviews: Subviews) -> Cache { Cache() }
+
+    func updateCache(_ cache: inout Cache, subviews: Subviews) { cache = Cache() }
+
+    private func metrics(width: CGFloat, subviews: Subviews, cache: inout Cache) -> Metrics {
+        if cache.width == width, cache.viewport == viewportHeight, let layout = cache.layout {
+            return layout
+        }
         let top: CGFloat = 8
         let bottom: CGFloat = 16
         let minimumGap: CGFloat = viewportHeight < 700 ? 8 : 12
         let weights: [CGFloat] = [2, 2, 0.5, 0.5, 2, 3]
         // Children: header, cover, track details, seek, transport, utilities, similar.
-        var sizes = subviews.map { $0.sizeThatFits(ProposedViewSize(width: width, height: nil)) }
-        let controlsHeight = sizes.enumerated().reduce(CGFloat.zero) {
-            $0 + ($1.offset == 1 ? 0 : $1.element.height)
+        let proposal = ProposedViewSize(width: width, height: nil)
+        var sizes = subviews.indices.map { index in
+            index == 1 ? CGSize.zero : subviews[index].sizeThatFits(proposal)
         }
+        let controlsHeight = sizes.reduce(CGFloat.zero) { $0 + $1.height }
         let idealCover = max(1, min(width * 0.82, width - 48, 380))
         let availableCover = viewportHeight - top - bottom - controlsHeight
             - minimumGap * CGFloat(weights.count)
@@ -908,17 +949,19 @@ private struct PlayerScreenLayout: Layout {
         let height = max(viewportHeight, contentHeight)
         let extra = max(0, height - contentHeight)
         let totalWeight = weights.reduce(0, +)
-        return Metrics(sizes: sizes, gaps: weights.map { minimumGap + extra * $0 / totalWeight },
-                       height: height)
+        let layout = Metrics(sizes: sizes, gaps: weights.map { minimumGap + extra * $0 / totalWeight },
+                             height: height)
+        cache = Cache(width: width, viewport: viewportHeight, layout: layout)
+        return layout
     }
 
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) -> CGSize {
         let width = proposal.width ?? 390
-        return CGSize(width: width, height: metrics(width: width, subviews: subviews).height)
+        return CGSize(width: width, height: metrics(width: width, subviews: subviews, cache: &cache).height)
     }
 
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        let layout = metrics(width: bounds.width, subviews: subviews)
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) {
+        let layout = metrics(width: bounds.width, subviews: subviews, cache: &cache)
         var y = bounds.minY + 8
         for index in subviews.indices {
             let size = layout.sizes[index]

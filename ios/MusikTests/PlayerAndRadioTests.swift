@@ -4,6 +4,24 @@ import XCTest
 @testable import Musik
 
 final class PlayerAndRadioTests: XCTestCase {
+    func testMistPageSweepPeaksBetweenPagesAndClampsBounce() {
+        for width: CGFloat in [320, 393, 768] {
+            for fraction: CGFloat in [-0.2, 0, 0.5, 1, 1.2] {
+                let progress = HomeMistInput.Frame.progress(offset: fraction * width, pageWidth: width)
+                let frame = HomeMistInput.Frame(pageProgress: progress)
+                XCTAssertEqual(frame.pageSweep, fraction == 0.5 ? 1 : 0, accuracy: 0.001)
+            }
+        }
+    }
+
+    func testPortraitParallaxIsSmallerThanMistAndReturnsToCenter() {
+        let tilt = CGSize(width: 1, height: -1)
+        let offset = HomeMistInput.Frame.portraitOffset(tilt: tilt, span: 390)
+        XCTAssertEqual(offset.width, 14.04, accuracy: 0.01)
+        XCTAssertEqual(offset.height, -10.92, accuracy: 0.01)
+        XCTAssertEqual(HomeMistInput.Frame.portraitOffset(tilt: .zero, span: 390), .zero)
+    }
+
     func testMistTouchFadesAndExpires() {
         XCTAssertEqual(HomeMistInput.Frame.touchStrength(after: -0.01), 1)
         XCTAssertEqual(HomeMistInput.Frame.touchStrength(after: 0.425), 0.25, accuracy: 0.001)
