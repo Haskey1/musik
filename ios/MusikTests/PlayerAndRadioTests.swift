@@ -4,6 +4,20 @@ import XCTest
 @testable import Musik
 
 final class PlayerAndRadioTests: XCTestCase {
+    func testMistTouchFadesAndExpires() {
+        XCTAssertEqual(HomeMistInput.Frame.touchStrength(after: -0.01), 1)
+        XCTAssertEqual(HomeMistInput.Frame.touchStrength(after: 0.425), 0.25, accuracy: 0.001)
+        XCTAssertEqual(HomeMistInput.Frame.touchStrength(after: 0.85), 0)
+        XCTAssertEqual(HomeMistInput.Frame.touchStrength(after: 5), 0)
+    }
+
+    func testMistTiltUsesRelativePositionAndClampsBothAxes() {
+        let origin = CGPoint(x: -0.1, y: 0.2)
+        XCTAssertEqual(HomeMistInput.Frame.target(from: origin, to: origin), .zero)
+        let target = HomeMistInput.Frame.target(from: origin, to: CGPoint(x: 0.8, y: -1))
+        XCTAssertEqual(target, CGSize(width: 1, height: -1))
+    }
+
     @MainActor
     func testStartReportRetriesOriginalBodyAfterRequestOrResponseLoss() async {
         for committedBeforeLoss in [false, true] {

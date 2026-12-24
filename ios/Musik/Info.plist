@@ -50,6 +50,8 @@
 	</dict>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>musik подключается к твоему серверу в локальной сети.</string>
+	<key>NSMotionUsageDescription</key>
+	<string>Наклон телефона плавно сдвигает цветную дымку на главной странице.</string>
 	<key>UIBackgroundModes</key>
 	<array>
 		<string>audio</string>

@@ -404,6 +404,8 @@ private struct RadioCard: View {
     @EnvironmentObject var player: PlayerController
     @ObservedObject var morning: MorningStore
     @State private var page = 1
+    @StateObject private var mistInput = HomeMistInput()
+    @State private var mistVisible = true
     @AppStorage("morning.seen") private var seen = ""
 
     let heroArtist: String?
@@ -438,25 +440,40 @@ private struct RadioCard: View {
                     YearRecapBanner(year: recapYear, open: openRecap)
                 }
                 TabView(selection: $page) {
-                    MorningCard(store: morning, fallbackArtist: heroArtist).tag(0)
-                    radio.tag(1)
+                    MorningCard(store: morning, fallbackArtist: heroArtist)
+                        .radioPageTransition(reduceMotion: reduceMotion)
+                        .tag(0)
+                    radio.radioPageTransition(reduceMotion: reduceMotion).tag(1)
                 }
                 .tabViewStyle(.page(indexDisplayMode: .never))
                 .frame(height: cardHeight)
+                .coordinateSpace(name: "radioPager")
                 .onChange(of: page) { if $0 == 0 { seen = morning.signature } }
                 .onChange(of: morning.signature) { if page == 0 { seen = $0 } }
             }
             .background {
-                MusicMist(colors: backdrop.colors, animate: animate, style: .home(cardHeight),
-                          isPlaying: player.isPlaying, meter: player.audioMeter)
+                MusicMist(colors: backdrop.colors, animate: animate && mistVisible, style: .home(cardHeight),
+                          isPlaying: player.isPlaying, meter: player.audioMeter, input: mistInput)
                     .mask {
                         LinearGradient(stops: [
                             .init(color: .clear, location: 0),
-                            .init(color: .white, location: 0.18),
-                            .init(color: .white, location: 0.76),
+                            .init(color: .white, location: 0.14),
+                            .init(color: .white, location: 0.81),
                             .init(color: .clear, location: 1)
                         ], startPoint: .top, endPoint: .bottom)
                     }
+            }
+            .contentShape(Rectangle())
+            .simultaneousGesture(SpatialTapGesture().onEnded { tap in
+                mistInput.respond(at: tap.location)
+            })
+            .simultaneousGesture(DragGesture(minimumDistance: 16).onChanged { drag in
+                mistInput.respond(at: drag.location)
+            })
+            .onGeometryChange(for: Bool.self) { proxy in
+                proxy.frame(in: .scrollView(axis: .vertical)).maxY > 0
+            } action: { visible in
+                mistVisible = visible
             }
             .padding(.horizontal, -16)
             .task(id: paletteTrack) {
@@ -465,9 +482,10 @@ private struct RadioCard: View {
             HStack(spacing: 0) {
                 ForEach(0..<2) { i in
                     let fresh = i == 0 && !morning.signature.isEmpty && seen != morning.signature
-                    Button { withAnimation(reduceMotion ? nil : .default) { page = i } } label: {
-                        Circle().fill(fresh ? Theme.accent : Theme.cream.opacity(i == page ? 1 : 0.3))
-                            .frame(width: 7, height: 7)
+                    Button { withAnimation(reduceMotion ? nil : .spring(duration: 0.42, bounce: 0.08)) { page = i } } label: {
+                        Capsule().fill(fresh ? Theme.accent : Theme.cream.opacity(i == page ? 1 : 0.3))
+                            .frame(width: i == page ? 19 : 7, height: 7)
+                            .animation(reduceMotion ? nil : .spring(duration: 0.35, bounce: 0.12), value: page)
                             .shadow(color: fresh ? Theme.accent : .clear, radius: 5)
                             .tapTarget()
                     }
@@ -556,6 +574,19 @@ private struct RadioCard: View {
         let icon: String
         let color: Color
         var id: String { name }
+    }
+}
+
+private extension View {
+    func radioPageTransition(reduceMotion: Bool) -> some View {
+        visualEffect { content, proxy in
+            let x = proxy.frame(in: .named("radioPager")).minX
+            let progress = reduceMotion ? 0 : min(1, abs(x) / max(1, proxy.size.width))
+            return content
+                .scaleEffect(1 - 0.075 * progress, anchor: .bottom)
+                .opacity(1 - 0.48 * Double(progress))
+                .offset(y: 12 * progress)
+        }
     }
 }
 
