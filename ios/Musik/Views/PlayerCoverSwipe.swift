@@ -1,6 +1,17 @@
 import SwiftUI
 import UIKit
 
+enum CoverDismiss {
+    static func begins(_ intent: CGPoint, atTop: Bool) -> Bool {
+        atTop && intent.y > abs(intent.x) * 1.15
+    }
+
+    static func commits(distance: CGFloat, velocity: CGFloat) -> Bool {
+        guard distance >= 18, velocity > -250 else { return false }
+        return distance >= 58 || velocity >= 500
+    }
+}
+
 enum CoverSwipeDirection: Equatable {
     case next, previous
 
@@ -25,6 +36,8 @@ struct PlayerSwipe: ViewModifier {
     @Environment(\.scenePhase) private var phase
     var threshold: CGFloat = 90
     var onTap: (() -> Void)? = nil
+    var onPull: ((CGFloat) -> Void)? = nil
+    var onPullEnd: ((Bool) -> Void)? = nil
 
     @State private var offset: CGFloat = 0
     @State private var entryOffset: CGFloat = 0
@@ -43,7 +56,8 @@ struct PlayerSwipe: ViewModifier {
             }
             .offset(x: reduceMotion ? 0 : offset)
             .overlay {
-                PlayerPanSurface(onTap: onTap, canPan: { !player.busy && phase == .active },
+                PlayerPanSurface(onTap: onTap, onPull: onPull, onPullEnd: onPullEnd,
+                                 canPan: { !player.busy && phase == .active },
                                  onBegin: { gestureOccurrence = player.trackOccurrence },
                                  onMotion: motion, onEnd: finish)
                     .accessibilityHidden(true)
@@ -104,10 +118,11 @@ struct PlayerSwipe: ViewModifier {
     }
 }
 
-/// A horizontal pan for cover gestures and scrubbing. Vertical pans fail early,
-/// leaving scroll and interactive sheet dismissal to UIKit.
+/// Only the large cover handles downward pulls, and only at the top of the player.
 struct PlayerPanSurface: UIViewRepresentable {
     var onTap: (() -> Void)? = nil
+    var onPull: ((CGFloat) -> Void)? = nil
+    var onPullEnd: ((Bool) -> Void)? = nil
     var onLocationTap: ((CGFloat) -> Void)? = nil
     var canPan: () -> Bool = { true }
     var onBegin: () -> Void = {}
@@ -118,6 +133,8 @@ struct PlayerPanSurface: UIViewRepresentable {
 
     func updateUIView(_ view: Surface, context: Context) {
         view.onTap = onTap
+        view.onPull = onPull
+        view.onPullEnd = onPullEnd
         view.onLocationTap = onLocationTap
         view.canPan = canPan
         view.onBegin = onBegin
@@ -128,6 +145,10 @@ struct PlayerPanSurface: UIViewRepresentable {
     final class Surface: UIView, UIGestureRecognizerDelegate {
         var onTap: (() -> Void)? { didSet { updateTap() } }
         var onLocationTap: ((CGFloat) -> Void)? { didSet { updateTap() } }
+        var onPull: ((CGFloat) -> Void)?
+        var onPullEnd: ((Bool) -> Void)?
+        private var pulling = false
+        private var movedBeyondTap = false
         var canPan: () -> Bool = { true }
         var onBegin: (() -> Void)?
         var onMotion: ((CGFloat, CGFloat) -> Void)?
@@ -150,13 +171,29 @@ struct PlayerPanSurface: UIViewRepresentable {
 
         required init?(coder: NSCoder) { return nil }
 
-        private func updateTap() { tap.isEnabled = onTap != nil || onLocationTap != nil }
+        private func updateTap() {
+            let enabled = onTap != nil || onLocationTap != nil
+            if tap.isEnabled != enabled { tap.isEnabled = enabled }
+        }
+
+        private var atScrollTop: Bool {
+            var ancestor = superview
+            while let view = ancestor {
+                if let scroll = view as? UIScrollView {
+                    return scroll.contentOffset.y <= -scroll.adjustedContentInset.top + 1
+                }
+                ancestor = view.superview
+            }
+            return true
+        }
 
         override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
             if gestureRecognizer === tap { return onTap != nil || onLocationTap != nil }
-            guard gestureRecognizer === pan, canPan() else { return false }
-            let velocity = pan.velocity(in: self)
-            return CoverSwipeDirection.horizontal(velocity == .zero ? pan.translation(in: self) : velocity)
+            guard gestureRecognizer === pan else { return false }
+            let velocity = pan.velocity(in: window)
+            let intent = velocity == .zero ? pan.translation(in: window) : velocity
+            pulling = onPullEnd != nil && CoverDismiss.begins(intent, atTop: atScrollTop)
+            return pulling || (canPan() && CoverSwipeDirection.horizontal(intent))
         }
 
         func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
@@ -171,14 +208,38 @@ struct PlayerPanSurface: UIViewRepresentable {
         }
 
         @objc private func panned(_ pan: UIPanGestureRecognizer) {
+            if pulling {
+                let distance = max(0, pan.translation(in: window).y)
+                switch pan.state {
+                case .began, .changed:
+                    onPull?(distance)
+                case .ended, .cancelled, .failed:
+                    pulling = false
+                    onPullEnd?(pan.state == .ended && CoverDismiss.commits(
+                        distance: distance, velocity: pan.velocity(in: window).y))
+                default: break
+                }
+                return
+            }
             let point = pan.location(in: self).x
             let travel = pan.translation(in: self).x
+            if pan.state == .began { movedBeyondTap = false }
+            if abs(travel) >= 16 || abs(pan.translation(in: self).y) >= 16 {
+                movedBeyondTap = true
+            }
             switch pan.state {
             case .began:
                 onBegin?()
                 onMotion?(travel, point)
             case .changed: onMotion?(travel, point)
-            case .ended: onEnd?(travel, pan.velocity(in: self).x, point)
+            case .ended:
+                // A slightly moving thumb can start a pan before UIKit recognises a tap.
+                if let onTap, !movedBeyondTap {
+                    onEnd?(nil, 0, point)
+                    onTap()
+                } else {
+                    onEnd?(travel, pan.velocity(in: self).x, point)
+                }
             case .cancelled, .failed: onEnd?(nil, 0, point)
             default: break
             }

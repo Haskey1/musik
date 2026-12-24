@@ -74,7 +74,7 @@ struct MainView: View {
     @StateObject private var radioBackdrop = RadioBackdropPresentation()
     @State private var showPlayer = false
     @State private var playerPresentation = PlayerPresentation()
-    @State private var reopenForLink = false
+    @State private var reopenPlayer = false
     @Namespace private var playerZoom
     @State private var selection = 0
     @State private var paths: [NavigationPath] = Array(repeating: NavigationPath(), count: 4)
@@ -133,13 +133,18 @@ struct MainView: View {
     }
 
     private var playerSheet: some View {
-        NowPlayingView()
-            .musikPlayerZoom(tab: playerPresentation.sourceTab, namespace: playerZoom, destination: true)
+        NowPlayingView { route in
+            guard showPlayer else { return }
+            // Start the destination's data and photo tasks while the sheet closes.
+            push(.init(route: route, tab: selection))
+            showPlayer = false
+        }
+        .musikPlayerZoom(tab: playerPresentation.sourceTab, namespace: playerZoom, destination: true)
     }
 
     private func openPlayer(sourceTab: Int?) {
         guard playerPresentation.begin(sourceTab: reduceMotion ? nil : sourceTab, originTab: selection) else {
-            if sourceTab == nil && !showPlayer { reopenForLink = true }
+            if !showPlayer { reopenPlayer = true }
             return
         }
         showPlayer = true
@@ -147,8 +152,8 @@ struct MainView: View {
 
     private func playerDidDismiss() {
         if let destination = playerPresentation.didDismiss() { push(destination) }
-        if reopenForLink {
-            reopenForLink = false
+        if reopenPlayer {
+            reopenPlayer = false
             openPlayer(sourceTab: nil)
         }
     }

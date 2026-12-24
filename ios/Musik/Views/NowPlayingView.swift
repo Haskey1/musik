@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct NowPlayingView: View {
+    let openDetail: (Route) -> Void
     enum Pane: String, CaseIterable, Identifiable {
         case queue = "Дальше"
         case lyrics = "Текст"
@@ -16,6 +17,7 @@ struct NowPlayingView: View {
 
     @State private var pane: Pane = .queue
     @State private var showEqualizer = false
+    @State private var coverPull: CGFloat = 0
     @Environment(\.scenePhase) private var phase
     @GestureState private var draggingLyrics = false
     @State private var resumeFollow: UUID?
@@ -49,7 +51,7 @@ struct NowPlayingView: View {
                                 // between tracks (waiting for the server) must not make it breathe
                                 .scaleEffect(reduceMotion || coverActive ? 1 : 0.94)
                                 .animation(reduceMotion ? nil : .spring(response: 0.38, dampingFraction: 0.9), value: coverActive)
-                                .modifier(PlayerSwipe())
+                                .modifier(PlayerSwipe(onPull: pullCover, onPullEnd: finishPull))
                             titleBlock(track)
                             SeekBar(active: !showEqualizer).id(player.trackOccurrence)
                             transport
@@ -58,10 +60,11 @@ struct NowPlayingView: View {
                         }
                         VStack(spacing: 14) {
                             switch pane {
-                            case .queue: upNext
-                            case .lyrics: LyricsView(trackId: track.id).id(track.id)
+                            case .queue: upNext.transition(.opacity)
+                            case .lyrics: LyricsView(trackId: track.id).id(track.id).transition(.opacity)
                             }
                         }
+                        .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: pane)
                         .id("pane")
                     }
                     .frame(width: geo.size.width)
@@ -124,9 +127,25 @@ struct NowPlayingView: View {
                 }
             }
         }
+        .offset(y: coverPull)
+        .presentationBackground(.clear)
         .tint(.white)
         .overlay(alignment: .top) { ToastView().padding(.top, 62) }
         .sheet(isPresented: $showEqualizer) { EqualizerView() }
+    }
+
+    private func pullCover(_ distance: CGFloat) {
+        if !reduceMotion { coverPull = min(140, distance * 0.65) }
+    }
+
+    private func finishPull(_ close: Bool) {
+        if close {
+            dismiss()
+        } else {
+            withAnimation(reduceMotion ? nil : .spring(duration: 0.28, bounce: 0.08)) {
+                coverPull = 0
+            }
+        }
     }
 
     private func follow(_ line: ActiveLyricsLine.Measurement, in scroller: ScrollViewProxy,
@@ -231,52 +250,54 @@ struct NowPlayingView: View {
     }
 
     private func titleBlock(_ track: Track) -> some View {
-        VStack(spacing: 6) {
-            HStack(spacing: 12) {
-                Group {
-                    if let artist = track.artist.nonEmpty {
-                        Button { app.pendingRoute = .artist(artist) } label: {
-                            artistAvatar(track)
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("Открыть карточку артиста «\(artist)»")
-                    } else {
-                        artistAvatar(track).accessibilityHidden(true)
-                    }
-                }
-                .task { await ArtistPhotos.shared.refresh(app.api) }
-                VStack(alignment: .leading, spacing: 3) {
-                    if typeSize >= .xxLarge || reduceMotion {
-                        Text(track.displayTitle).musikDisplay(20).fixedSize(horizontal: false, vertical: true)
-                    } else {
-                        MarqueeText(text: track.displayTitle, font: .display(20))
-                    }
-                    let metadataLayout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0)) : AnyLayout(HStackLayout(spacing: 5))
-                    metadataLayout {
-                        if let artist = track.artist.nonEmpty {
-                            Button { app.pendingRoute = .artist(artist) } label: {
-                                Text(artist).frame(minHeight: 44).contentShape(Rectangle())
-                            }
-                        }
-                        if !typeSize.isAccessibilitySize, track.artist.nonEmpty != nil, track.album.nonEmpty != nil {
-                            Text("·")
-                        }
-                        if let album = track.album.nonEmpty {
-                            Button { app.pendingRoute = .album(artist: track.artist, album: album) } label: {
-                                Text(album).frame(minHeight: 44).contentShape(Rectangle())
-                            }
-                        }
+        HStack(spacing: 12) {
+            Group {
+                if let artist = track.artist.nonEmpty {
+                    Button { openDetail(.artist(artist)) } label: {
+                        artistAvatar(track)
                     }
                     .buttonStyle(.plain)
-                    .font(.subheadline)
-                    .foregroundStyle(Color.white.opacity(0.72))
-                    .lineLimit(1)
+                    .accessibilityLabel("Открыть карточку артиста «\(artist)»")
+                } else {
+                    artistAvatar(track).accessibilityHidden(true)
                 }
             }
-            .frame(minHeight: 52)
-            TrackInfoLine(trackId: track.id)
-                .frame(maxWidth: .infinity, alignment: .center)
+            .task { await ArtistPhotos.shared.refresh(app.api) }
+            VStack(alignment: .leading, spacing: 3) {
+                if typeSize >= .xxLarge || reduceMotion {
+                    Text(track.displayTitle).musikDisplay(20).fixedSize(horizontal: false, vertical: true)
+                } else {
+                    MarqueeText(text: track.displayTitle, font: .display(20))
+                }
+                let metadataLayout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0)) : AnyLayout(HStackLayout(spacing: 5))
+                metadataLayout {
+                    if let artist = track.artist.nonEmpty {
+                        Button { openDetail(.artist(artist)) } label: {
+                            Text(artist).frame(minHeight: 44).contentShape(Rectangle())
+                        }
+                    }
+                    if !typeSize.isAccessibilitySize, track.artist.nonEmpty != nil, track.album.nonEmpty != nil {
+                        Text("·")
+                    }
+                    if let album = track.album.nonEmpty {
+                        Button { openDetail(.album(artist: track.artist, album: album)) } label: {
+                            Text(album).frame(minHeight: 44).contentShape(Rectangle())
+                        }
+                    }
+                }
+                .buttonStyle(.plain)
+                .font(.subheadline)
+                .foregroundStyle(Color.white.opacity(0.72))
+                .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
+                .padding(.vertical, typeSize >= .xxLarge ? 0 : -10)
+                TrackInfoLine(trackId: track.id)
+                    .allowsHitTesting(false)
+            }
         }
+        .frame(maxWidth: .infinity, minHeight: 52, alignment: .leading)
+        .id(track.id)
+        .transition(.opacity)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: track.id)
         .padding(.horizontal, 24)
     }
 
@@ -318,6 +339,8 @@ struct NowPlayingView: View {
                         ProgressView().tint(.white)
                     } else {
                         Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
+                            .contentTransition(.symbolEffect(.replace))
+                            .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: player.isPlaying)
                             .font(.system(size: 24, weight: .bold))
                             .foregroundStyle(.white)
                     }
@@ -712,6 +735,7 @@ struct LyricsView: View {
 /// Genre and file quality under the artist, faint: «Рэп · FLAC · 44,1 кГц».
 /// Comes from the track's passport on the server; empty while loading or offline.
 private struct TrackInfoLine: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @EnvironmentObject var app: AppState
     let trackId: Int
     @State private var text = ""
@@ -732,11 +756,10 @@ private struct TrackInfoLine: View {
         // a blank line keeps the layout from jumping while the text loads
         Text(text.isEmpty ? " " : text)
             .font(.caption)
-            .foregroundStyle(Theme.cream)
-            .multilineTextAlignment(.center)
-            .padding(.horizontal, 8)
-            .padding(.vertical, 3)
-            .background(Theme.surfaceHigh, in: RoundedRectangle(cornerRadius: 8))
+            .foregroundStyle(.white.opacity(0.82))
+            .shadow(color: .black.opacity(0.6), radius: 2, y: 1)
+            .multilineTextAlignment(.leading)
+            .lineLimit(2)
             .opacity(text.isEmpty ? 0 : 1)
             .task(id: key) {
                 if let hit = Self.cache[key] { text = hit; return }
@@ -745,7 +768,7 @@ private struct TrackInfoLine: View {
                 guard !Task.isCancelled else { return }
                 let line = Self.describe(detail.passport)
                 Self.cache[key] = line
-                text = line
+                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) { text = line }
             }
     }
 

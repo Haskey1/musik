@@ -35,13 +35,14 @@ struct ArtistHero: View {
                 let pull = reduceMotion ? 0 : max(0, shift)
                 // the photo also covers what sits above the content (status / nav bar)
                 let top = max(0, rest)
+                // Stretch only the photo. The caption stays anchored to the layout height.
                 ZStack(alignment: .bottom) {
                     picture
                         .frame(width: geo.size.width, height: photoHeight + top + pull)
                         .clipped()
                         .overlay(fade)
-                        // stick to the top while pulled; drift at half speed when scrolled
-                        .offset(y: -top - pull + (!reduceMotion && shift < 0 ? -shift * 0.45 : 0))
+                        .offset(y: !reduceMotion && shift < 0 ? -shift * 0.45 : 0)
+                        .frame(height: photoHeight, alignment: .bottom)
 
                     VStack(spacing: 6) {
                         Text(artist)
@@ -56,7 +57,6 @@ struct ArtistHero: View {
                     .foregroundStyle(.white)
                     .padding(.horizontal, 20)
                     .padding(.bottom, 4)
-                    .background { Rectangle().fill(.black.opacity(0.38)).blur(radius: 18).allowsHitTesting(false) }
                     .opacity(reduceMotion ? 1 : nameOpacity(shift))
                 }
                 .onAppear { if restY == nil { restY = y } }

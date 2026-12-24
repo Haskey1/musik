@@ -8,11 +8,12 @@ struct MiniPlayer: View {
     let open: () -> Void
 
     @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         if let track = player.current {
             VStack(spacing: 0) {
-                let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 2)) : AnyLayout(HStackLayout(spacing: 12))
+                let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 2)) : AnyLayout(HStackLayout(spacing: 0))
                 layout {
                     Button(action: open) {
                         HStack(spacing: 12) {
@@ -23,8 +24,13 @@ struct MiniPlayer: View {
                                 Text(track.displayTitle).font(.subheadline.weight(.semibold)).lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
                                 Text(track.displayArtist).font(.caption).foregroundStyle(Theme.muted).lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
                             }
+                            .id(track.id)
+                            .transition(.opacity)
+                            .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: track.id)
                             Spacer(minLength: 4)
                         }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, typeSize.isAccessibilitySize ? 0 : 8)
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
@@ -35,6 +41,8 @@ struct MiniPlayer: View {
                             player.userTogglePlayback()
                         } label: {
                             Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
+                                .contentTransition(.symbolEffect(.replace))
+                                .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: player.isPlaying)
                                 .font(.title3)
                                 .frame(width: 40, height: 40)
                                 .tapTarget()
@@ -49,16 +57,16 @@ struct MiniPlayer: View {
                         }
                         .disabled(player.busy)
                     }
+                    .padding(.trailing, typeSize.isAccessibilitySize ? 0 : 12)
                 }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 8)
+                .padding(.vertical, typeSize.isAccessibilitySize ? 8 : 0)
                 MiniProgress(active: active)
             }
             .foregroundStyle(.primary)
             .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
             .background(Theme.surface.opacity(0.72), in: RoundedRectangle(cornerRadius: 22, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous)
-                .stroke(Color.white.opacity(0.1)))
+                .stroke(Color.white.opacity(0.1)).allowsHitTesting(false))
             .shadow(color: .black.opacity(0.38), radius: 18, y: 8)
             .padding(.horizontal, 12)
             .padding(.bottom, 6)

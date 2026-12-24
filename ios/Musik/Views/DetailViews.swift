@@ -1,12 +1,14 @@
 import SwiftUI
 
 struct ArtistDetailView: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @EnvironmentObject var app: AppState
     @EnvironmentObject var player: PlayerController
     let artist: String
 
     @ObservedObject private var photos = ArtistPhotos.shared
     @State private var tracks: [Track] = []
+    @State private var albums: [AlbumItem] = []
     @State private var similar: [ArtistItem] = []
     @State private var loaded = false
     @State private var loadIssue: LoadIssue?
@@ -25,7 +27,7 @@ struct ArtistDetailView: View {
                     ArtistHero(
                         artist: artist,
                         photo: photo,
-                        subtitle: "\(tracks.count) \(tracksWord(tracks.count))",
+                        subtitle: loaded ? "\(tracks.count) \(tracksWord(tracks.count))" : " ",
                         isFavorite: app.favoriteArtists.contains(artist),
                         onPlay: { player.playCatalog(artist: artist, tracks: tracks) },
                         onRadio: radioAction,
@@ -47,14 +49,9 @@ struct ArtistDetailView: View {
                     )
                 }
 
-                let albums = albumsOfArtist
                 if albums.count > 1 {
                     Shelf(title: "Альбомы") {
-                        ForEach(albums, id: \.self) { album in
-                            AlbumCard(album: AlbumItem(artist: artist, album: album,
-                                                       tracks: tracks.filter { $0.album == album }.count,
-                                                       coverTrackId: tracks.first { $0.album == album }?.id))
-                        }
+                        ForEach(albums) { album in AlbumCard(album: album) }
                     }
                 }
 
@@ -101,12 +98,22 @@ struct ArtistDetailView: View {
         let api = app.api
         async let t = loadResult { try await api.library(artist: artist) }
         async let s = loadResult { try await api.similarArtists(artist) }
-        let (catalog, related) = await (t, s)
+        let catalog = await t
         guard !Task.isCancelled else { return }
-        if let value = try? catalog.get() { tracks = value }
-        if let value = try? related.get() { similar = value }
+        withAnimation(reduceMotion || loaded ? nil : .easeOut(duration: 0.2)) {
+            if let value = try? catalog.get() {
+                tracks = value
+                albums = artistAlbums(value)
+            }
+            loadIssue = catalog.loadIssue
+            loaded = true
+        }
+        let related = await s
+        guard !Task.isCancelled else { return }
+        if let value = try? related.get() {
+            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) { similar = value }
+        }
         loadIssue = catalog.loadIssue ?? related.loadIssue
-        loaded = true
     }
 
     private var radioAction: (() -> Void)? {
@@ -114,9 +121,21 @@ struct ArtistDetailView: View {
         return { player.startRadio(anchor: .artist(artist)) }
     }
 
-    private var albumsOfArtist: [String] {
-        var seen = Set<String>()
-        return tracks.compactMap { $0.album.nonEmpty }.filter { seen.insert($0).inserted }
+    private func artistAlbums(_ tracks: [Track]) -> [AlbumItem] {
+        var names: [String] = []
+        var counts: [String: Int] = [:]
+        var covers: [String: Int] = [:]
+        for track in tracks {
+            guard let name = track.album.nonEmpty else { continue }
+            if counts[name] == nil {
+                names.append(name)
+                covers[name] = track.id
+            }
+            counts[name, default: 0] += 1
+        }
+        return names.map {
+            AlbumItem(artist: artist, album: $0, tracks: counts[$0], coverTrackId: covers[$0])
+        }
     }
 }
 

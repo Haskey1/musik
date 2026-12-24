@@ -3,6 +3,22 @@ import XCTest
 @testable import Musik
 
 final class PlayerInteractionTests: XCTestCase {
+    func testCoverPullOnlyStartsDownwardAtTop() {
+        let down = CGPoint(x: 10, y: 120)
+        XCTAssertTrue(CoverDismiss.begins(down, atTop: true))
+        XCTAssertFalse(CoverDismiss.begins(down, atTop: false))
+        XCTAssertFalse(CoverDismiss.begins(CGPoint(x: 0, y: -120), atTop: true))
+        XCTAssertFalse(CoverDismiss.begins(CGPoint(x: 110, y: 100), atTop: true))
+    }
+
+    func testCoverPullAcceptsTravelOrFlickAndCancelsOnReversal() {
+        XCTAssertTrue(CoverDismiss.commits(distance: 70, velocity: 0))
+        XCTAssertTrue(CoverDismiss.commits(distance: 24, velocity: 640))
+        XCTAssertFalse(CoverDismiss.commits(distance: 8, velocity: 900))
+        XCTAssertFalse(CoverDismiss.commits(distance: 40, velocity: 0))
+        XCTAssertFalse(CoverDismiss.commits(distance: 70, velocity: -400))
+    }
+
     func testHorizontalIntentRejectsVerticalAndDiagonalMotion() {
         XCTAssertFalse(CoverSwipeDirection.horizontal(.zero))
         XCTAssertFalse(CoverSwipeDirection.horizontal(CGPoint(x: 0, y: 120)))
