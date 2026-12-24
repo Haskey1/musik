@@ -398,7 +398,9 @@ struct TipCard: View {
 /// The home radio hero. Artist photos are validated before this view receives
 /// them; unsuitable artwork automatically becomes a soft cover-derived scene.
 private struct RadioCard: View {
-    @ScaledMetric(relativeTo: .body) private var cardHeight: CGFloat = 390
+    @ScaledMetric(relativeTo: .body) private var minimumCardHeight: CGFloat = 390
+    @State private var contentHeight: CGFloat = 0
+    private var cardHeight: CGFloat { max(minimumCardHeight, contentHeight) }
     @ScaledMetric(relativeTo: .body) private var headlineWidth: CGFloat = 180
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @EnvironmentObject var player: PlayerController
@@ -440,7 +442,7 @@ private struct RadioCard: View {
                     YearRecapBanner(year: recapYear, open: openRecap)
                 }
                 ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 0) {
+                    RadioPagesLayout(minimumHeight: minimumCardHeight) {
                         MorningCard(store: morning, fallbackArtist: heroArtist, motion: mistInput.portrait)
                             .radioPageTransition(reduceMotion: reduceMotion)
                             .id(0)
@@ -449,6 +451,7 @@ private struct RadioCard: View {
                             .id(1)
                     }
                     .scrollTargetLayout()
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { contentHeight = $0 }
                     .onGeometryChange(for: CGFloat.self) { proxy in
                         let x = proxy.frame(in: .scrollView(axis: .horizontal)).minX
                         return HomeMistInput.Frame.progress(offset: -x, pageWidth: proxy.size.width / 2)
@@ -460,6 +463,7 @@ private struct RadioCard: View {
                 .defaultScrollAnchor(.trailing)
                 .scrollPosition(id: $page, anchor: .center)
                 .frame(height: cardHeight)
+                .clipped()
                 .onChange(of: page) { previous, current in
                     guard let current else { return }
                     if current == 0 { seen = morning.signature }
@@ -501,7 +505,7 @@ private struct RadioCard: View {
             HStack(spacing: 0) {
                 ForEach(0..<2) { i in
                     let fresh = i == 0 && !morning.signature.isEmpty && seen != morning.signature
-                    Button { withAnimation(reduceMotion ? nil : .spring(duration: 0.42, bounce: 0.08)) { page = i } } label: {
+                    Button { withAnimation(reduceMotion ? nil : .spring(duration: 0.36, bounce: 0.08)) { page = i } } label: {
                         Capsule().fill(fresh ? Theme.accent : Theme.cream.opacity(i == page ? 1 : 0.3))
                             .frame(width: i == page ? 19 : 7, height: 7)
                             .animation(reduceMotion ? nil : .spring(duration: 0.35, bounce: 0.12), value: page)
@@ -598,15 +602,40 @@ private struct RadioCard: View {
     }
 }
 
+// Measure both pages at the scroll viewport's width without imposing its previous height.
+// The taller page sets the shared height, even when it is offscreen.
+struct RadioPagesLayout: Layout {
+    let minimumHeight: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        var size = CGSize(width: 0, height: minimumHeight)
+        for page in subviews {
+            let ideal = page.sizeThatFits(.unspecified)
+            size.width += ideal.width
+            size.height = max(size.height, ceil(ideal.height))
+        }
+        return size
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard !subviews.isEmpty else { return }
+        let width = bounds.width / CGFloat(subviews.count)
+        for (index, page) in subviews.enumerated() {
+            page.place(at: CGPoint(x: bounds.minX + CGFloat(index) * width, y: bounds.minY),
+                       anchor: .topLeading, proposal: ProposedViewSize(width: width, height: bounds.height))
+        }
+    }
+}
+
 private extension View {
     func radioPageTransition(reduceMotion: Bool) -> some View {
-        containerRelativeFrame([.horizontal, .vertical])
+        frame(maxWidth: .infinity, maxHeight: .infinity)
+            .containerRelativeFrame(.horizontal)
             .scrollTransition(.interactive, axis: .horizontal) { content, phase in
                 let progress = reduceMotion ? 0 : abs(Double(phase.value))
                 return content
-                    .scaleEffect(1 - 0.10 * CGFloat(progress), anchor: .bottom)
-                    .opacity(1 - 0.62 * progress)
-                    .offset(y: 14 * CGFloat(progress))
+                    .scaleEffect(1 - 0.04 * CGFloat(progress), anchor: .bottom)
+                    .opacity(1 - 0.35 * progress)
             }
     }
 }

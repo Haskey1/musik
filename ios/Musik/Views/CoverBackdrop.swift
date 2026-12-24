@@ -70,10 +70,20 @@ struct PlayerCoverPreview {
     let image: UIImage
     fileprivate let background: PlayerBackdropArtwork
 
-    static func prepare(key: ArtworkView.LoadKey, image: UIImage) async -> PlayerCoverPreview {
-        await Task.detached(priority: .utility) {
+    // Keep only the current preview. Sharing the task also coalesces simultaneous
+    // misses across tabs. Require the same decoded source to respect image cache resets.
+    @MainActor private static var latest: (key: ArtworkView.LoadKey, source: UIImage,
+                                           task: Task<PlayerCoverPreview, Never>)?
+
+    @MainActor static func prepare(key: ArtworkView.LoadKey, image: UIImage) async -> PlayerCoverPreview {
+        if let latest, latest.key == key, latest.source === image {
+            return await latest.task.value
+        }
+        let task = Task.detached(priority: .utility) {
             PlayerCoverPreview(key: key, image: image, background: PlayerBackdropArtwork.prepare(image))
-        }.value
+        }
+        latest = (key, image, task)
+        return await task.value
     }
 }
 

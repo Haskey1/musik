@@ -61,12 +61,19 @@ struct MarqueeText: View {
                 ], startPoint: .leading, endPoint: .trailing)
             )
             .task(id: "\(text)|\(Int(textWidth))|\(Int(boxWidth))|\(active && scene == .active)") { await run() }
+            .onDisappear { resetOffset() }
+    }
+
+    private func resetOffset() {
+        var transaction = Transaction(animation: nil)
+        transaction.disablesAnimations = true
+        withTransaction(transaction) { offset = 0 }
     }
 
     private func run() async {
-        guard active, scene == .active else { return }
-        withTransaction(Transaction(animation: nil)) { offset = 0 }
-        guard overflow > 1 else { return }
+        guard !Task.isCancelled else { return }
+        resetOffset()
+        guard active, scene == .active, overflow > 1 else { return }
         let distance = overflow + 16
         let seconds = Double(distance) / 30
         while !Task.isCancelled {

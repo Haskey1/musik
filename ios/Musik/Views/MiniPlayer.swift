@@ -6,6 +6,12 @@ struct MiniPlayer: View {
     var sourceTab: Int? = nil
     var zoomNamespace: Namespace.ID? = nil
     let open: (PlayerCoverPreview?) -> Void
+    private struct CoverSource: Identifiable {
+        let id = UUID()
+        let image: UIImage
+        let key: ArtworkView.LoadKey
+    }
+    @State private var source: CoverSource?
     @State private var preview: PlayerCoverPreview?
 
     private func expand() {
@@ -24,11 +30,16 @@ struct MiniPlayer: View {
                         HStack(spacing: 12) {
                             ArtworkView(trackId: track.id, size: 96, fallback: track.displayTitle, cornerRadius: 8,
                                         onLoaded: { image, key in
-                                let prepared = await PlayerCoverPreview.prepare(key: key, image: image)
-                                guard !Task.isCancelled, player.current?.id == track.id else { return }
-                                preview = prepared
+                                source = CoverSource(image: image, key: key)
                             })
                                 .frame(width: 44, height: 44)
+                                .task(id: active ? source?.id : nil) {
+                                    guard active, let source, source.key.trackId == track.id,
+                                          !Task.isCancelled else { return }
+                                    let prepared = await PlayerCoverPreview.prepare(key: source.key, image: source.image)
+                                    guard !Task.isCancelled, player.current?.id == track.id else { return }
+                                    preview = prepared
+                                }
                                 .musikPlayerZoom(tab: sourceTab, namespace: zoomNamespace)
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(track.displayTitle).font(.subheadline.weight(.semibold)).lineLimit(typeSize.isAccessibilitySize ? 2 : 1)

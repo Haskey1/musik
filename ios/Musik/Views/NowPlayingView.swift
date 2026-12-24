@@ -762,6 +762,7 @@ struct LyricsView: View {
 /// Genre and file quality under the artist, faint: «Рэп · FLAC · 44,1 кГц».
 /// Comes from the track's passport on the server; empty while loading or offline.
 private struct TrackInfoLine: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @EnvironmentObject var app: AppState
     let trackId: Int
@@ -780,13 +781,17 @@ private struct TrackInfoLine: View {
 
     var body: some View {
         let key = Key(base: app.settings.baseURL, track: trackId)
-        // a blank line keeps the layout from jumping while the text loads
-        Text(text.isEmpty ? " " : text)
+        // Keep the baseline stable while loading, but allow longer descriptions to grow.
+        ZStack(alignment: .topLeading) {
+            Text(" ").lineLimit(2, reservesSpace: true).hidden()
+            Text(text)
+                .lineLimit(typeSize >= .xLarge ? nil : 2)
+                .fixedSize(horizontal: false, vertical: true)
+        }
             .font(.caption)
             .foregroundStyle(Theme.playerLabel.opacity(0.86))
             .shadow(color: Theme.glass.opacity(0.6), radius: 2, y: 1)
             .multilineTextAlignment(.leading)
-            .lineLimit(2, reservesSpace: true)
             .opacity(text.isEmpty ? 0 : 1)
             .task(id: key) {
                 if let hit = Self.cache[key] { text = hit; return }
