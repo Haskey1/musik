@@ -1,6 +1,27 @@
 import SwiftUI
 import UIKit
 
+struct ArtistPullRefresh {
+    enum Position: Equatable {
+        case resting, moving, extended
+
+        init(_ pull: CGFloat) {
+            if pull >= 90 { self = .extended }
+            else if pull <= 1 { self = .resting }
+            else { self = .moving }
+        }
+    }
+
+    private var armed = false
+
+    mutating func update(_ position: Position) -> Bool {
+        if position == .extended { armed = true }
+        guard armed, position == .resting else { return false }
+        armed = false
+        return true
+    }
+}
+
 /// Artist page header in the Yandex Music manner: the artist's photo across the whole
 /// width, under the status bar, melting into the page colour taken from the photo.
 /// Pulling the page down stretches the photo; scrolling up slides it away a little
@@ -13,17 +34,18 @@ struct ArtistHero: View {
     let onPlay: () -> Void
     let onRadio: (() -> Void)?
     let onFavorite: () -> Void
+    let onRefresh: () -> Void
+    let photoHeight: CGFloat
     /// Page colour picked from the photo; the page under the header is painted with it.
     @Binding var tint: Color
     /// True once the name has scrolled under the navigation bar.
     @Binding var collapsed: Bool
 
-    static let height: CGFloat = 470
     static let coordinateSpace = "artistScroll"
 
     @State private var image: UIImage?
     @State private var restY: CGFloat?
-    @ScaledMetric(relativeTo: .title) private var photoHeight: CGFloat = 470
+    @State private var refresh = ArtistPullRefresh()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
@@ -32,17 +54,24 @@ struct ArtistHero: View {
                 let y = geo.frame(in: .named(Self.coordinateSpace)).minY
                 let rest = restY ?? y
                 let shift = y - rest              // > 0 pulled down, < 0 scrolled up
-                let pull = reduceMotion ? 0 : max(0, shift)
-                // the photo also covers what sits above the content (status / nav bar)
-                let top = max(0, rest)
-                // Stretch only the photo. The caption stays anchored to the layout height.
+                let pull = max(0, shift)
+                let base = photoHeight + max(0, rest)
+                let stretch = reduceMotion ? 1 : 1 + pull / base
+                let parallax = reduceMotion ? 0 : max(0, -shift) * 0.45
+                // Keep the image layout fixed while the scroll view bounces.
+                // The tint fills the space below the pinned image with Reduce Motion.
                 ZStack(alignment: .bottom) {
                     picture
-                        .frame(width: geo.size.width, height: photoHeight + top + pull)
+                        .frame(width: geo.size.width, height: base)
                         .clipped()
                         .overlay(fade)
-                        .offset(y: !reduceMotion && shift < 0 ? -shift * 0.45 : 0)
+                        .scaleEffect(stretch, anchor: .top)
+                        .offset(y: parallax)
+                        .frame(width: geo.size.width, height: base + pull, alignment: .top)
+                        .background(tint)
+                        .clipped()
                         .frame(height: photoHeight, alignment: .bottom)
+                        .allowsHitTesting(false)
 
                     VStack(spacing: 6) {
                         Text(artist)
@@ -60,10 +89,11 @@ struct ArtistHero: View {
                     .opacity(reduceMotion ? 1 : nameOpacity(shift))
                 }
                 .onAppear { if restY == nil { restY = y } }
-                .onChange(of: y) { value in
-                    if restY == nil { restY = value }
-                    let isCollapsed = value - (restY ?? value) < -(photoHeight - 140)
-                    if isCollapsed != collapsed { collapsed = isCollapsed }
+                .onChange(of: ArtistPullRefresh.Position(pull)) { _, position in
+                    if refresh.update(position) { onRefresh() }
+                }
+                .onChange(of: shift < -(photoHeight - 140)) { _, isCollapsed in
+                    collapsed = isCollapsed
                 }
             }
             .frame(height: photoHeight)
@@ -113,7 +143,7 @@ struct ArtistHero: View {
 
     private func nameOpacity(_ shift: CGFloat) -> Double {
         guard shift < 0 else { return 1 }
-        return Double(max(0, 1 + shift / (Self.height * 0.55)))
+        return Double(max(0, 1 + shift / (photoHeight * 0.55)))
     }
 
     private func load() async {

@@ -3,6 +3,35 @@ import XCTest
 @testable import Musik
 
 final class PlayerInteractionTests: XCTestCase {
+    func testArtistRefreshSkipsIdenticalCatalogAndHandlesRemoval() async {
+        let tracks = [Track(id: 1, album: "A"), Track(id: 2, album: "A")]
+        let same = await ArtistDetailView.changedAlbums(for: "Artist", tracks: tracks, previous: tracks)
+        XCTAssertNil(same)
+        let added = await ArtistDetailView.changedAlbums(for: "Artist", tracks: tracks, previous: [])
+        XCTAssertEqual(added?.first?.tracks, 2)
+        XCTAssertEqual(added?.first?.coverTrackId, 1)
+        let removed = await ArtistDetailView.changedAlbums(for: "Artist", tracks: [], previous: tracks)
+        XCTAssertEqual(removed, [])
+    }
+
+    func testArtistRefreshWaitsForReturnAndFiresOnce() {
+        var pull = ArtistPullRefresh()
+        for offset: CGFloat in [0, 30, 95, 220, 85, 100, 50, 5] {
+            XCTAssertFalse(pull.update(.init(offset)))
+        }
+        XCTAssertTrue(pull.update(.init(0)))
+        XCTAssertFalse(pull.update(.init(-5)))
+        XCTAssertFalse(pull.update(.init(90)))
+        XCTAssertTrue(pull.update(.init(0.5)))
+    }
+
+    func testArtistShortPullAndScrollingDoNotRefresh() {
+        var pull = ArtistPullRefresh()
+        for offset: CGFloat in [-200, 0, 35, 89, 15, 0] {
+            XCTAssertFalse(pull.update(.init(offset)))
+        }
+    }
+
     func testCoverPullOnlyStartsDownwardAtTop() {
         let down = CGPoint(x: 10, y: 120)
         XCTAssertTrue(CoverDismiss.begins(down, atTop: true))

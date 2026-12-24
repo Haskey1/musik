@@ -14,15 +14,42 @@ struct ArtistDetailView: View {
     @State private var loadIssue: LoadIssue?
     @State private var tint = Theme.surfaceHigh
     @State private var collapsed = false
+    @ScaledMetric(relativeTo: .title) private var photoHeight: CGFloat = 470
+    @State private var refreshRequested = false
+    @State private var loading = false
 
     private var photo: URL? { photos.fullURL(for: artist, api: app.api) }
 
     var body: some View {
+        Group {
+            if photo == nil {
+                artistScroll.refreshable { await load() }
+            } else if #available(iOS 26.0, *) {
+                artistScroll.scrollEdgeEffectHidden(true, for: .top)
+            } else {
+                artistScroll
+            }
+        }
+        .toolbar {
+            if let url = app.shareURL(artist: artist) {
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    SwiftUI.ShareLink(item: url) { Image(systemName: "square.and.arrow.up") }
+                }
+            }
+        }
+        .navigationTitle(photo == nil || collapsed ? artist : "")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbarBackground(photo == nil ? .automatic : (collapsed ? .visible : .hidden), for: .navigationBar)
+        .task(id: refreshRequested) {
+            guard !loaded || refreshRequested else { return }
+            await load()
+            if !Task.isCancelled { refreshRequested = false }
+        }
+    }
+
+    private var artistScroll: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 22) {
-                if let loadIssue {
-                    Button(loadIssue.message + " · Повторить") { Task { await load() } }.padding(.horizontal, 16)
-                }
                 if let photo {
                     ArtistHero(
                         artist: artist,
@@ -32,6 +59,8 @@ struct ArtistDetailView: View {
                         onPlay: { player.playCatalog(artist: artist, tracks: tracks) },
                         onRadio: radioAction,
                         onFavorite: { Task { await app.toggleFavoriteArtist(artist) } },
+                        onRefresh: { if !loading { refreshRequested = true } },
+                        photoHeight: photoHeight,
                         tint: $tint,
                         collapsed: $collapsed
                     )
@@ -47,6 +76,10 @@ struct ArtistDetailView: View {
                         onRadio: radioAction,
                         onFavorite: { Task { await app.toggleFavoriteArtist(artist) } }
                     )
+                }
+
+                if let loadIssue {
+                    Button(loadIssue.message + " · Повторить") { Task { await load() } }.padding(.horizontal, 16)
                 }
 
                 if albums.count > 1 {
@@ -68,7 +101,7 @@ struct ArtistDetailView: View {
             .background(alignment: .top) {
                 if photo != nil {
                     VStack(spacing: 0) {
-                        tint.frame(height: ArtistHero.height)
+                        tint.frame(height: photoHeight)
                         LinearGradient(colors: [tint, tint.opacity(0)], startPoint: .top, endPoint: .bottom)
                             .frame(height: 520)
                     }
@@ -79,41 +112,36 @@ struct ArtistDetailView: View {
         .coordinateSpace(name: ArtistHero.coordinateSpace)
         .ignoresSafeArea(edges: photo != nil ? .top : [])
         .background(Theme.backdrop)
-        .toolbar {
-            if let url = app.shareURL(artist: artist) {
-                ToolbarItem(placement: .navigationBarTrailing) {
-                    SwiftUI.ShareLink(item: url) { Image(systemName: "square.and.arrow.up") }
-                }
-            }
-        }
-        .navigationTitle(photo == nil || collapsed ? artist : "")
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbarBackground(photo == nil ? .automatic : (collapsed ? .visible : .hidden), for: .navigationBar)
-        .animation(.easeInOut(duration: 0.2), value: collapsed)
-        .task { if !loaded { await load() } }
-        .refreshable { await load() }
     }
 
     private func load() async {
+        guard !loading else { return }
+        loading = true
+        defer { loading = false }
         let api = app.api
         async let t = loadResult { try await api.library(artist: artist) }
         async let s = loadResult { try await api.similarArtists(artist) }
         let catalog = await t
         guard !Task.isCancelled else { return }
-        withAnimation(reduceMotion || loaded ? nil : .easeOut(duration: 0.2)) {
-            if let value = try? catalog.get() {
+        let initialLoad = !loaded
+        if let value = try? catalog.get(),
+           let updatedAlbums = await Self.changedAlbums(for: artist, tracks: value, previous: tracks) {
+            guard !Task.isCancelled else { return }
+            withAnimation(reduceMotion || !initialLoad ? nil : .easeOut(duration: 0.2)) {
                 tracks = value
-                albums = artistAlbums(value)
+                if albums != updatedAlbums { albums = updatedAlbums }
             }
-            loadIssue = catalog.loadIssue
-            loaded = true
         }
+        guard !Task.isCancelled else { return }
+        if initialLoad { loaded = true }
+        if let issue = catalog.loadIssue, issue != loadIssue { loadIssue = issue }
         let related = await s
         guard !Task.isCancelled else { return }
-        if let value = try? related.get() {
-            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) { similar = value }
+        if let value = try? related.get(), similar != value {
+            withAnimation(reduceMotion || !initialLoad ? nil : .easeOut(duration: 0.2)) { similar = value }
         }
-        loadIssue = catalog.loadIssue ?? related.loadIssue
+        let issue = catalog.loadIssue ?? related.loadIssue
+        if loadIssue != issue { loadIssue = issue }
     }
 
     private var radioAction: (() -> Void)? {
@@ -121,7 +149,10 @@ struct ArtistDetailView: View {
         return { player.startRadio(anchor: .artist(artist)) }
     }
 
-    private func artistAlbums(_ tracks: [Track]) -> [AlbumItem] {
+    // Keep catalog comparison and grouping off the main actor during a refresh.
+    nonisolated static func changedAlbums(for artist: String, tracks: [Track],
+                                          previous: [Track]) async -> [AlbumItem]? {
+        guard tracks != previous else { return nil }
         var names: [String] = []
         var counts: [String: Int] = [:]
         var covers: [String: Int] = [:]
