@@ -46,6 +46,26 @@ enum StreamFailure: Equatable {
     }
 }
 
+enum StallAction: Equatable {
+    case wait, stop, tryFallback, offline
+
+    static func shouldCheck(preparing: Bool, buffering: Bool, wantsPlayback: Bool,
+                            online: Bool, elapsed: TimeInterval) -> Bool {
+        wantsPlayback && (preparing || buffering) && elapsed >= (online ? 8 : 4)
+    }
+
+    static func decide(online: Bool, failure: StreamFailure, healthy: Bool?,
+                       idle: TimeInterval, serverChanged: Bool) -> Self {
+        if failure == .rejected { return .stop }
+        guard online else { return .offline }
+        // A successful health check doesn't guarantee that the stream is delivering bytes.
+        if failure == .unavailable || healthy == false || serverChanged || idle >= 24 {
+            return .tryFallback
+        }
+        return .wait
+    }
+}
+
 /// AVFoundation owns scheduling and seeking. Authenticated requests go through a
 /// same-origin URLSession so redirects cannot carry a bearer to another host.
 final class MediaStream: NSObject, AVAssetResourceLoaderDelegate, URLSessionDataDelegate, @unchecked Sendable {
@@ -57,6 +77,8 @@ final class MediaStream: NSObject, AVAssetResourceLoaderDelegate, URLSessionData
     private let statusLock = NSLock()
     private var failure: Int?
     private var transport: NSError?
+    private var lastDataAt: TimeInterval = 0
+    var lastDataTime: TimeInterval { statusLock.withLock { lastDataAt } }
     var networkFailure: Error? { statusLock.withLock { transport } }
     var httpFailure: Int? { statusLock.withLock { failure } }
 
@@ -158,6 +180,7 @@ final class MediaStream: NSObject, AVAssetResourceLoaderDelegate, URLSessionData
 
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
         guard let request = requests[dataTask.taskIdentifier]?.0, let target = request.dataRequest else { return }
+        if !data.isEmpty { statusLock.withLock { lastDataAt = ProcessInfo.processInfo.systemUptime } }
         if target.requestsAllDataToEndOfResource { target.respond(with: data); return }
         let left = target.requestedOffset + Int64(target.requestedLength) - max(target.currentOffset, target.requestedOffset)
         guard left > 0 else { return }

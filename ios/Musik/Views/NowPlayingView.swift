@@ -349,15 +349,15 @@ struct NowPlayingView: View {
                     if player.isBuffering || player.busy {
                         ProgressView().tint(.white)
                     } else {
-                        Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
+                        Image(systemName: player.showsPause ? "pause.fill" : "play.fill")
                             .contentTransition(.symbolEffect(.replace))
-                            .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: player.isPlaying)
+                            .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: player.showsPause)
                             .font(.system(size: 24, weight: .bold))
                             .foregroundStyle(.white)
                     }
                 }
             }
-            .accessibilityLabel(player.isPlaying ? "Пауза" : "Воспроизвести")
+            .accessibilityLabel(player.showsPause ? "Пауза" : "Воспроизвести")
             Button {
                 player.userNavigate(previous: false)
             } label: {
@@ -394,7 +394,7 @@ struct NowPlayingView: View {
                 Haptics.tap()
                 if player.fixed || player.offlineMode {
                     if player.offlineMode {
-                        player.playOffline(player.playlist, shuffle: true)
+                        player.shuffleOffline()
                     } else {
                         player.play(["track_ids": player.playlist.shuffled().map(\.id),
                                      "name": player.listName ?? "Плейлист"])

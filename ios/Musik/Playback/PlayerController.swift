@@ -40,9 +40,10 @@ enum QueueJump {
 enum RepeatAction {
     case advance, restartLocal, rewind, requestRepeat
 
-    static func atEnd(enabled: Bool, fading: Bool, offline: Bool, online: Bool, supported: Bool) -> Self {
+    static func atEnd(enabled: Bool, fading: Bool, offline: Bool, online: Bool, supported: Bool,
+                      returningToRadio: Bool = false) -> Self {
         guard enabled && !fading else { return .advance }
-        if offline { return .restartLocal }
+        if offline { return returningToRadio ? .advance : .restartLocal }
         return online && supported ? .requestRepeat : .rewind
     }
 }
@@ -206,19 +207,15 @@ final class PlayerController: ObservableObject {
     private var interruptionObserver: NSObjectProtocol?
 
     // Offline playback: a local list played without server events.
-    private var offlineList: [Track] = []
-    private var offlineIndex = 0
+    private var localQueue = LocalPlaybackQueue()
+    private var offlineList: [Track] { localQueue.tracks }
+    private var offlineIndex: Int { localQueue.index }
     private var playlistPosition: Int?
     /// Entered automatically because the server went away (vs. «Сохранённые» chosen by hand);
     /// only then does the player switch back to online radio when the network returns.
-    private var offlineFallback = false
-    private var interruptedRadioSession: String?
-    private var offlineHeard: Set<Int> = []
-    private var waitingForNetwork = false
-    private var resumeWhenReachable = false
-    /// While playing saved tracks because the server was gone: the server answers again,
-    /// so the next track boundary switches back to online radio.
-    private var serverReachable = false
+    private var offlineFallback: Bool { localQueue.automatic }
+    @Published private var networkWait = NetworkWait.none
+    var showsPause: Bool { isPlaying || networkWait == .resume }
     private var probeTask: Task<Void, Never>?
     private var stallTask: Task<Void, Never>?
     private let pathMonitor = NWPathMonitor()
@@ -402,11 +399,9 @@ final class PlayerController: ObservableObject {
 
     @discardableResult
     func userTogglePlayback() -> Bool {
-        guard current != nil, wantsPlayback || !busy else { return false }
-        if !wantsPlayback {
-            if waitingForNetwork && !(networkUp && serverReachable) { return false }
-            if !networkUp, !playingLocalFile, pendingItem == nil, player.currentItem == nil { return false }
-        }
+        guard current != nil, wantsPlayback || networkWait == .resume || !busy else { return false }
+        if !wantsPlayback, networkWait == .none, !networkUp, !playingLocalFile,
+           pendingItem == nil, player.currentItem == nil { return false }
         togglePlay()
         Haptics.press()
         return true
@@ -432,7 +427,7 @@ final class PlayerController: ObservableObject {
     }
 
     func togglePlay() {
-        if isPlaying || wantsPlayback {
+        if showsPause || wantsPlayback {
             pause()
         } else {
             resume()
@@ -445,12 +440,17 @@ final class PlayerController: ObservableObject {
             wantsPlayback = true
             isPlaying = true
             isBuffering = true
+            watchStall()
             updateNowPlaying()
             return
         }
-        if waitingForNetwork {
-            resumeWhenReachable = true
-            offlineStep(+1)
+        if networkWait != .none {
+            networkWait = .resume
+            if networkWait.shouldResume(ready: localQueue.canReturn(online: networkUp), busy: busy) {
+                returnOnline()
+            } else {
+                app?.show("Воспроизведение продолжится, когда появится связь")
+            }
             return
         }
         guard let track = current else { return }
@@ -470,7 +470,7 @@ final class PlayerController: ObservableObject {
 
     func pause() {
         clock.isAdvancing = false
-        resumeWhenReachable = false
+        networkWait.pause()
         interruptionGeneration = nil
         wantsPlayback = false
         if busy { pausedRequest = requestSeq }
@@ -513,7 +513,7 @@ final class PlayerController: ObservableObject {
                 guard let self, self.seekSeq == seekID else { return }
                 self.seeking = false
                 self.lastPos = self.player.currentTime().seconds
-                self.clock.isAdvancing = self.networkUp && self.player.timeControlStatus == .playing
+                self.updateClockAdvancement()
                 if finished, playAfterSeeking, self.wantsPlayback { self.player.play() }
                 self.updateNowPlaying()
             }
@@ -556,6 +556,11 @@ final class PlayerController: ObservableObject {
                 return
             }
         }
+        if networkWait.shouldResume(ready: localQueue.canReturn(online: networkUp), busy: busy) {
+            pendingTrackEnd = nil
+            returnOnline()
+            return
+        }
         if let gen = pendingTrackEnd {
             pendingTrackEnd = nil
             trackFinished(gen: gen)
@@ -589,7 +594,8 @@ final class PlayerController: ObservableObject {
             return
         }
         switch RepeatAction.atEnd(enabled: repeatTrack, fading: crossfadeArmed, offline: offlineMode,
-                                  online: networkUp, supported: track.playbackV2 == true) {
+                                  online: networkUp, supported: track.playbackV2 == true,
+                                  returningToRadio: localQueue.canReturn(online: networkUp)) {
         case .restartLocal:
             loadOffline(at: offlineIndex)
         case .rewind:
@@ -863,6 +869,7 @@ final class PlayerController: ObservableObject {
         pendingItem = item
         isBuffering = wantsPlayback
         isPlaying = wantsPlayback
+        if wantsPlayback { watchStall() }
         schedulePrefetch()
         nowPlayingArtwork = nil
         updateNowPlaying()
@@ -871,6 +878,7 @@ final class PlayerController: ObservableObject {
             await Equalizer.attach(to: item, meter: meter)
             guard !Task.isCancelled, let self, self.generation == gen, self.pendingItem === item else { return }
             self.pendingItem = nil
+            self.stallTask?.cancel()
             self.preparing = nil
             self.observe(item, gen: gen)
             if let fadeLength, self.wantsPlayback, self.player.timeControlStatus == .playing {
@@ -1039,6 +1047,10 @@ final class PlayerController: ObservableObject {
         NotificationCenter.default.post(name: AudioSessionUse.silence, object: nil)
     }
 
+    private func updateClockAdvancement() {
+        clock.isAdvancing = PlaybackClock.shouldAdvance(status: player.timeControlStatus, seeking: seeking)
+    }
+
     private func attachObservers(to p: AVPlayer) {
         timeObserver = p.addPeriodicTimeObserver(forInterval: CMTime(seconds: 0.5, preferredTimescale: 600), queue: .main) { [weak self, weak p] time in
             let seconds = time.seconds
@@ -1054,7 +1066,7 @@ final class PlayerController: ObservableObject {
             Task { @MainActor in
                 guard let self, self.pendingItem == nil, self.player === player, player.timeControlStatus == status else { return }
                 let playing = status != .paused
-                self.clock.isAdvancing = status == .playing && self.networkUp && !self.seeking
+                self.updateClockAdvancement()
                 if status == .playing, let id = self.current?.id, !self.recentStarts.contains(id) {
                     self.recentStarts = Array(self.recentStarts.suffix(2047)) + [id]
                     UserDefaults.standard.set(self.recentStarts, forKey: "recentStarts")
@@ -1299,14 +1311,24 @@ final class PlayerController: ObservableObject {
         }
     }
 
+    func shuffleOffline() {
+        guard offlineMode, !busy else { return }
+        let store = offline
+        guard localQueue.shuffle(isPlayable: { store.playableURL($0) != nil }) else {
+            app?.show("Файл трека недоступен на телефоне")
+            return
+        }
+        playlist = offlineList
+        pausedRequest = nil
+        loadOffline(at: 0)
+    }
+
     /// Keep the online queue's order for tracks we already have. Saved tracks
     /// outside that queue provide a longer reserve if the outage continues.
     private func enterOfflineFallback() {
         guard !offlineMode else { return }
         let list = Self.offlineQueue(upcoming: upcomingTracks(2), saved: offline.savedTracks.map(\.track).shuffled(),
                                      excluding: current?.id) { self.offline.playableURL($0) != nil }
-        interruptedRadioSession = fixed ? nil : sessionId
-        offlineHeard = current.map { [$0.id] } ?? []
         startOffline(list, at: 0, fallback: true, name: "Без сети · с телефона")
         app?.show(list.isEmpty ? "Нет сети, а сохранённых треков пока нет" : "Нет сети — играю с телефона")
     }
@@ -1315,6 +1337,12 @@ final class PlayerController: ObservableObject {
                                          isPlayable: (Int) -> Bool) -> [Track] {
         var seen: Set<Int> = currentID.map { [$0] } ?? []
         return (upcoming + saved).filter { isPlayable($0.id) && seen.insert($0.id).inserted }
+    }
+
+    nonisolated static func hasOfflineNext<S: Sequence>(upcoming: [Track], saved: S, excluding id: Int?,
+                                                       isPlayable: (Int) -> Bool) -> Bool where S.Element == Int {
+        upcoming.contains { $0.id != id && isPlayable($0.id) } ||
+            saved.contains { $0 != id && isPlayable($0) }
     }
 
     private func startOffline(_ list: [Track], at index: Int, fallback: Bool, name: String) {
@@ -1327,9 +1355,9 @@ final class PlayerController: ObservableObject {
         busy = false
         pendingTrackEnd = nil
         offlineMode = true
-        offlineFallback = fallback
-        offlineList = list
-        offlineIndex = index
+        localQueue = LocalPlaybackQueue(tracks: list, index: index, automatic: fallback,
+                                        interruptedSession: fallback && !fixed ? sessionId : nil,
+                                        heard: fallback ? (current.map { Set([$0.id]) } ?? []) : [])
         fixed = true
         playlist = list
         queue = []
@@ -1343,55 +1371,46 @@ final class PlayerController: ObservableObject {
             generation += 1
             seekSeq += 1
             seeking = false
-            waitingForNetwork = true
-            resumeWhenReachable = !keepPaused
+            networkWait = keepPaused ? .paused : .resume
         }
         if fallback { startProbe() }
     }
 
     private func leaveOffline() {
         probeTask?.cancel()
-        serverReachable = false
         offlineMode = false
-        offlineFallback = false
-        offlineList = []
-        offlineIndex = 0
-        interruptedRadioSession = nil
-        offlineHeard = []
-        waitingForNetwork = false
+        localQueue = LocalPlaybackQueue()
+        networkWait = .none
     }
 
     private func loadOffline(at index: Int) {
-        offlineIndex = index
-        waitingForNetwork = false
-        let track = offlineList[index]
-        if offlineFallback { offlineHeard.insert(track.id) }
+        networkWait = .none
+        let track = localQueue.select(index)
         load(track, autoplay: true)
     }
 
     private func offlineStep(_ delta: Int) {
         // Back online after an automatic switch: return to the radio at the track boundary.
-        if delta > 0, offlineFallback, networkUp, serverReachable, !busy {
+        if delta > 0, localQueue.canReturn(online: networkUp), !busy {
             returnOnline()
             return
         }
-        let indices = delta > 0 ? Array(offlineList.indices.dropFirst(offlineIndex + 1))
-                                : Array(offlineList.indices.prefix(offlineIndex).reversed())
-        if let index = indices.first(where: { offline.playableURL(offlineList[$0].id) != nil }) {
-            loadOffline(at: index)
-        } else if delta > 0, offlineFallback,
-                  let index = offlineList.indices.shuffled().first(where: {
-                      offlineList[$0].id != current?.id && offline.playableURL(offlineList[$0].id) != nil
-                  }) {
-            // Restart the list at a different track when the outage outlasts the queue.
-            offlineList = Array(offlineList[index...]) + Array(offlineList[..<index])
-            playlist = offlineList
-            loadOffline(at: 0)
-        } else if delta > 0 {
-            let shouldReturn = wantsPlayback || resumeWhenReachable
+        if delta < 0 {
+            if let index = offlineList.indices.prefix(offlineIndex).reversed().first(where: {
+                offline.playableURL(offlineList[$0].id) != nil
+            }) { loadOffline(at: index) }
+        } else if let index = localQueue.nextIndex(isPlayable: { offline.playableURL($0) != nil }) {
+            if index < offlineIndex {
+                localQueue.tracks = Array(offlineList[index...]) + Array(offlineList[..<index])
+                playlist = offlineList
+                loadOffline(at: 0)
+            } else {
+                loadOffline(at: index)
+            }
+        } else {
+            let shouldReturn = wantsPlayback || networkWait == .resume
             pause()
-            waitingForNetwork = offlineFallback
-            resumeWhenReachable = offlineFallback && shouldReturn
+            if offlineFallback { networkWait = shouldReturn ? .resume : .paused }
             app?.show("Конец списка")
         }
     }
@@ -1400,19 +1419,14 @@ final class PlayerController: ObservableObject {
         let req = nextRequest()
         Task {
             defer { self.finish(req) }
-            do {
-                let payload = try await self.onlinePlayback(request: req)
-                guard req == self.requestSeq else { return }
-                if let payload {
-                    self.app?.show("Сеть вернулась — снова онлайн-радио")
-                    self.apply(payload, autoplay: true)
-                } else {
-                    self.offlineStep(+1)
-                }
-            } catch {
-                guard req == self.requestSeq else { return }
-                // Not reachable after all: keep playing from the phone and keep checking.
-                self.serverReachable = false
+            let payload = try? await self.onlinePlayback(request: req)
+            guard req == self.requestSeq else { return }
+            if let payload, self.networkUp {
+                self.app?.show("Сеть вернулась — снова онлайн-радио")
+                self.apply(payload, autoplay: true)
+            } else {
+                // Link dropped or no eligible track. Avoid retrying immediately from finish().
+                self.localQueue.reachable = false
                 self.startProbe(waitBeforeChecking: true)
                 self.offlineStep(+1)
             }
@@ -1420,13 +1434,14 @@ final class PlayerController: ObservableObject {
     }
 
     private func onlinePlayback(request: Int) async throws -> PlayPayload? {
-        let heard = offlineHeard
-        if let sid = interruptedRadioSession {
+        let heard = localQueue.heard
+        if let sid = localQueue.interruptedSession {
             do {
                 let payload: PlayPayload = try await api.get("/api/now",
                     query: [URLQueryItem(name: "session_id", value: sid)], timeout: Self.eventTimeout)
                 guard request == requestSeq else { return nil }
-                if let resumed = try await resumeRadio(payload, avoiding: heard) { return resumed }
+                let resumed = try await resumeRadio(payload, avoiding: heard)
+                if let resumed { return resumed }
             } catch let error as APIError where error.isNotFound {
                 // The server may have expired the old session while we were offline.
             }
@@ -1457,13 +1472,13 @@ final class PlayerController: ObservableObject {
         probeTask = Task { [weak self] in
             if waitBeforeChecking { try? await Task.sleep(nanoseconds: 15_000_000_000) }
             while !Task.isCancelled {
-                guard let self, self.offlineFallback, !self.serverReachable else { return }
+                guard let self, self.offlineFallback, !self.localQueue.reachable else { return }
                 if self.networkUp, await self.api.ping() {
                     guard !Task.isCancelled, self.offlineFallback, self.networkUp else { return }
-                    self.serverReachable = true
-                    if self.waitingForNetwork, self.resumeWhenReachable, !self.busy {
+                    self.localQueue.reachable = true
+                    if self.networkWait.shouldResume(ready: true, busy: self.busy) {
                         self.returnOnline()
-                    } else {
+                    } else if self.networkWait == .none {
                         self.app?.show("Связь есть — после этого трека включу онлайн-радио")
                     }
                     return
@@ -1492,32 +1507,57 @@ final class PlayerController: ObservableObject {
         offline.prefetch(upcomingTracks(2), keeping: current?.id)
     }
 
-    /// A streamed track stopped to buffer. Give it a short chance to recover.
+    /// Covers both the EQ asset load and a running player waiting for more data.
     private func watchStall() {
         stallTask?.cancel()
-        guard !offlineMode, current != nil, !playingLocalFile else { return }
+        guard !offlineMode, wantsPlayback, !playingLocalFile,
+              let item = (pendingItem ?? player.currentItem) as? MediaItem else { return }
         let gen = generation
-        stallTask = Task {
-            try? await Task.sleep(nanoseconds: 4_000_000_000)
-            guard !Task.isCancelled, gen == self.generation, self.isBuffering, !self.offlineMode else { return }
-            if !self.networkUp {
+        let started = ProcessInfo.processInfo.systemUptime
+        stallTask = Task { [weak self, weak item] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 4_000_000_000)
+                guard let self, let item, self.stillStalled(item, generation: gen) else { return }
+                if self.busy { continue }
+                let elapsed = ProcessInfo.processInfo.systemUptime - started
+                guard StallAction.shouldCheck(preparing: self.pendingItem === item,
+                                              buffering: self.player.timeControlStatus == .waitingToPlayAtSpecifiedRate,
+                                              wantsPlayback: self.wantsPlayback, online: self.networkUp,
+                                              elapsed: elapsed) else { continue }
+                var healthy: Bool?
+                if self.networkUp, self.streamFailure(nil) == .media {
+                    healthy = await self.api.ping()
+                    guard self.stillStalled(item, generation: gen) else { return }
+                    if self.busy { continue }
+                }
+                let idle = ProcessInfo.processInfo.systemUptime - max(started, item.stream.lastDataTime)
+                let action = StallAction.decide(online: self.networkUp, failure: self.streamFailure(nil),
+                                                healthy: healthy, idle: idle,
+                                                serverChanged: self.streamBase != self.settings.baseURL)
+                switch action {
+                case .wait: continue
+                case .stop:
+                    self.pause()
+                    self.app?.show("Сервер отклонил запрос аудио")
+                    return
+                case .tryFallback:
+                    if let track = self.current, self.api.switchToFallback(after: self.streamBase) {
+                        self.app?.show("Основной сервер не отвечает — переключаюсь на резервный")
+                        self.load(track, autoplay: true, continuing: true)
+                        return
+                    }
+                case .offline: break
+                }
                 self.enterOfflineFallback()
                 return
             }
-            try? await Task.sleep(nanoseconds: 4_000_000_000)
-            guard !Task.isCancelled, gen == self.generation, self.isBuffering, !self.offlineMode else { return }
-            guard self.wantsPlayback, !self.busy else { return }
-            let failure = self.streamFailure(nil)
-            if failure == .rejected { self.pause(); return }
-            // Buffering alone can also mean a slow decoder or a large seek.
-            if failure != .unavailable { return }
-            if let track = self.current, self.api.switchToFallback(after: self.streamBase) {
-                self.app?.show("Основной сервер не отвечает — переключаюсь на резервный")
-                self.load(track, autoplay: true, continuing: true)
-                return
-            }
-            self.enterOfflineFallback()
         }
+    }
+
+    private func stillStalled(_ item: MediaItem, generation gen: Int) -> Bool {
+        !Task.isCancelled && generation == gen && wantsPlayback && isBuffering && !offlineMode &&
+            (pendingItem === item || (pendingItem == nil && player.currentItem === item &&
+                                      player.timeControlStatus == .waitingToPlayAtSpecifiedRate))
     }
 
     private func observeNetwork() {
@@ -1531,13 +1571,13 @@ final class PlayerController: ObservableObject {
     private func networkChanged(_ up: Bool) {
         guard up != networkUp else { return }
         networkUp = up
-        clock.isAdvancing = up && !seeking && player.timeControlStatus == .playing
+        updateClockAdvancement()
         if up {
             schedulePrefetch()
             if offlineFallback { startProbe() }
             Task { await self.app?.reconnect() }
         } else {
-            serverReachable = false
+            localQueue.reachable = false
             if !offlineMode, advancingRequest == requestSeq {
                 enterOfflineFallback()
             } else if isBuffering {
@@ -1556,7 +1596,7 @@ final class PlayerController: ObservableObject {
     }
 
     private func streamFailure(_ error: Error?) -> StreamFailure {
-        let item = player.currentItem
+        let item = pendingItem ?? player.currentItem
         let code = item?.errorLog()?.events.last?.errorStatusCode
         let stream = (item as? MediaItem)?.stream
         return StreamFailure.classify(stream?.networkFailure ?? error ?? item?.error, http: stream?.httpFailure, log: code)
@@ -1605,17 +1645,21 @@ final class PlayerController: ObservableObject {
 
     private func canNavigate(previous: Bool) -> Bool {
         if offlineMode {
-            return (previous && (position > 3 || offlineIndex == 0)) ||
-                offlineList.indices.contains { i in
-                    (previous ? i < offlineIndex : i > offlineIndex) && offline.playableURL(offlineList[i].id) != nil
-                } || (!previous && offlineFallback && networkUp && serverReachable)
+            if previous {
+                return position > 3 || offlineIndex == 0 || offlineList.prefix(offlineIndex).contains {
+                    offline.playableURL($0.id) != nil
+                }
+            }
+            return localQueue.canReturn(online: networkUp) ||
+                localQueue.nextIndex(isPlayable: { offline.playableURL($0) != nil }) != nil
         }
         let online = networkUp && sessionId != nil
         if previous {
             return position > 3 || (online && (!fixed || (playlistPosition ?? 0) > 0))
         }
         if !networkUp {
-            return upcomingTracks(2).contains { offline.playableURL($0.id) != nil }
+            return Self.hasOfflineNext(upcoming: upcomingTracks(2), saved: offline.saved.keys,
+                                       excluding: current?.id) { offline.playableURL($0) != nil }
         }
         return online && (!fixed || playlist.contains { ($0.position ?? -1) > (playlistPosition ?? -1) })
     }
@@ -1623,7 +1667,7 @@ final class PlayerController: ObservableObject {
     private func handle(_ action: TransportAction, time: Double?, timestamp: TimeInterval) -> MPRemoteCommandHandlerStatus {
         guard !AudioSessionUse.hasAuxiliary, timestamp == 0 || timestamp >= loadedAt else { return .commandFailed }
         let online = !offlineMode && networkUp && sessionId != nil
-        let playable = waitingForNetwork ? (serverReachable && networkUp) : (pendingItem != nil || playingLocalFile || online)
+        let playable = networkWait != .none || pendingItem != nil || playingLocalFile || online
         let navigate = (action == .next || action == .previous) && canNavigate(previous: action == .previous)
         let seekable = time.map { t in
             t.isFinite && t >= 0 && t <= duration && duration > 0 && !seeking && pendingItem == nil
@@ -1633,7 +1677,7 @@ final class PlayerController: ObservableObject {
                     return t >= range.start.seconds && t <= range.end.seconds + 0.01
                 } == true)
         } ?? false
-        let effective: TransportAction = action == .toggle && wantsPlayback ? .pause : action
+        let effective: TransportAction = action == .toggle && (wantsPlayback || networkWait == .resume) ? .pause : action
         let status = effective.status(hasTrack: current != nil, busy: busy, playable: playable,
                                       canNavigate: navigate, canRate: online && app != nil && !ratingPending,
                                       seekable: seekable)
@@ -1712,6 +1756,9 @@ final class PlayerController: ObservableObject {
 /// Playback position and duration, published separately from `PlayerController`.
 @MainActor
 final class PlaybackClock: ObservableObject {
+    nonisolated static func shouldAdvance(status: AVPlayer.TimeControlStatus, seeking: Bool) -> Bool {
+        status == .playing && !seeking
+    }
     private(set) var sampledAt = ProcessInfo.processInfo.systemUptime
     @Published var position: Double = 0 {
         didSet { sampledAt = ProcessInfo.processInfo.systemUptime }

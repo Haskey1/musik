@@ -61,9 +61,9 @@ struct MiniPlayer: View {
                         Button {
                             player.userTogglePlayback()
                         } label: {
-                            Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
+                            Image(systemName: player.showsPause ? "pause.fill" : "play.fill")
                                 .contentTransition(.symbolEffect(.replace))
-                                .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: player.isPlaying)
+                                .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: player.showsPause)
                                 .font(.title3)
                                 .frame(width: 40, height: 40)
                                 .tapTarget()
