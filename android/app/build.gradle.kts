@@ -1,3 +1,5 @@
+import java.net.URI
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
@@ -9,6 +11,9 @@ plugins {
 // variables. Empty primary = the login screen asks for an address.
 val serverUrl: String = (System.getenv("MUSIK_SERVER_URL") ?: "").trim().trimEnd('/')
 val fallbackUrl: String = (System.getenv("MUSIK_FALLBACK_URL") ?: "").trim().trimEnd('/')
+val linkHost = sequenceOf(System.getenv("MUSIK_PUBLIC_BASE_URL"), serverUrl, fallbackUrl)
+    .filterNotNull().mapNotNull { runCatching { URI(it) }.getOrNull() }
+    .firstOrNull { it.scheme == "https" && it.host != null }?.host?.lowercase() ?: "musik.invalid"
 
 // Every CI build gets a higher version code, so a new APK installs over the old one.
 val runNumber: Int = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 1
@@ -26,6 +31,8 @@ android {
         targetSdk = 35
         versionCode = runNumber
         versionName = "0.1.$runNumber"
+        manifestPlaceholders["musikLinkHost"] = linkHost
+        buildConfigField("String", "LINK_HOST", "\"" + linkHost + "\"")
         buildConfigField("String", "SERVER_URL", "\"" + serverUrl.replace("\\", "\\\\").replace("\"", "\\\"") + "\"")
         buildConfigField("String", "FALLBACK_URL", "\"" + fallbackUrl.replace("\\", "\\\\").replace("\"", "\\\"") + "\"")
     }

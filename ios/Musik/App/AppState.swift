@@ -51,9 +51,28 @@ final class AppState: ObservableObject {
 
     // MARK: Share links
 
+    // HTTPS links arrive via the associated domain. Never switch servers or
+    // forward credentials to a host taken from an incoming link.
+    nonisolated static func sharedTrackID(_ url: URL) -> Int? {
+        guard url.scheme == "https", url.host != nil else { return nil }
+        let parts = url.pathComponents
+        guard parts.count == 4, parts[1] == "open" else { return nil }
+        let value = parts[3]
+        if parts[2] == "preview" {
+            guard value.range(of: "^[1-9][0-9]{0,18}-[0-9a-f]{32}$", options: .regularExpression) != nil else { return nil }
+            return Int(value.prefix { $0 != "-" })
+        }
+        guard parts[2] == "track", let id = Int(value), id > 0 else { return nil }
+        return id
+    }
+
     /// musik://track/42, musik://artist?name=…, musik://album?artist=…&album=…
     /// (the server's /open/… page hands its links over in this form).
     func open(_ url: URL) {
+        if let id = Self.sharedTrackID(url) {
+            pendingLink = .track(id)
+            return
+        }
         guard url.scheme?.lowercased() == "musik" else { return }
         let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
         func value(_ name: String) -> String? { items.first { $0.name == name }?.value.nonEmpty }

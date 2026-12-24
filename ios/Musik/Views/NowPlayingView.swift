@@ -17,6 +17,7 @@ struct NowPlayingView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     @State private var pane: Pane = .queue
+    @State private var sharing: Track?
     @State private var showEqualizer = false
     @State private var coverPull = PlayerPull()
     @Environment(\.scenePhase) private var phase
@@ -137,6 +138,7 @@ struct NowPlayingView: View {
         .presentationBackground(.clear)
         .tint(Theme.playerLabel)
         .overlay(alignment: .top) { ToastView().padding(.top, 62) }
+        .sheet(item: $sharing) { TrackShareView(track: $0) }
         .sheet(isPresented: $showEqualizer) { EqualizerView() }
     }
 
@@ -187,13 +189,11 @@ struct NowPlayingView: View {
                 .id(track.id)
             Spacer()
             if let track = player.current {
-                if let url = app.shareURL(track: track) {
-                    SwiftUI.ShareLink(item: url) {
-                        Image(systemName: "square.and.arrow.up").font(.title3)
-                            .frame(width: 44, height: 44)
-                    }
-                    .accessibilityLabel("Поделиться")
+                Button { sharing = track } label: {
+                    Image(systemName: "square.and.arrow.up").font(.title3)
+                        .frame(width: 44, height: 44)
                 }
+                .accessibilityLabel("Поделиться")
                 Menu {
                     Button { player.startRadio(seed: track.id) } label: {
                         Label("Радио от трека", systemImage: "dot.radiowaves.left.and.right")
@@ -205,10 +205,8 @@ struct NowPlayingView: View {
                     Button(action: onQueue) {
                         Label("Дальше", systemImage: "list.bullet")
                     }
-                    if let url = app.shareURL(track: track) {
-                        SwiftUI.ShareLink(item: url) {
-                            Label("Поделиться", systemImage: "square.and.arrow.up")
-                        }
+                    Button { sharing = track } label: {
+                        Label("Поделиться", systemImage: "square.and.arrow.up")
                     }
                     Button { showEqualizer = true } label: {
                         Label("Эквалайзер", systemImage: "slider.horizontal.3")

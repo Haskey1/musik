@@ -686,6 +686,28 @@ paths:
       responses:
         '200':
           description: job id
+  /api/share/track:
+    post:
+      summary: "Create a public track excerpt for 30 days"
+      requestBody: {"required":true,"content":{"application/json":{"schema":{"type":"object","required":["track_id"],"properties":{"track_id":{"type":"integer","minimum":1},"start":{"type":"integer","minimum":0,"default":0,"description":"Offset in seconds"}}}}}}
+      responses: {"200":{"description":"{url, expires_at}"},"404":{"description":"Unavailable or expired"}}
+  /api/share/track/{id}/waveform:
+    get:
+      summary: "Get 120 normalized audio peaks for tracks up to 30 minutes"
+      parameters: [{"name":"id","in":"path","required":true,"schema":{"type":"integer"}}]
+      responses: {"200":{"description":"Waveform"},"404":{"description":"Unavailable or expired"}}
+  /open/preview/{token}:
+    get:
+      summary: "Public track preview with Open Graph metadata"
+      security: []
+      parameters: [{"name":"token","in":"path","required":true,"schema":{"type":"string"}}]
+      responses: {"200":{"description":"HTML"},"404":{"description":"Unavailable or expired"}}
+  /open/preview/{token}/{asset}:
+    get:
+      summary: "Public preview asset"
+      security: []
+      parameters: [{"name":"token","in":"path","required":true,"schema":{"type":"string"}},{"name":"asset","in":"path","required":true,"schema":{"type":"string","enum":["cover.jpg","clip.mp3"]}}]
+      responses: {"200":{"description":"JPEG or MP3 excerpt up to 30 seconds"},"206":{"description":"Byte range"},"404":{"description":"Unavailable or expired"}}
   /api/share/radio:
     post:
       summary: Create public continuous MP3 radio share link

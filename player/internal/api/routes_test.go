@@ -15,6 +15,8 @@ import (
 
 func TestRouteScopesAreExplicit(t *testing.T) {
 	nonProfile := map[string]routeScope{
+		"GET /open/preview/{token}":                    scopePublic,
+		"GET /open/preview/{token}/{asset}":            scopePublic,
 		"GET /api/year-recap/availability":             scopeUser,
 		"GET /api/health":                              scopePublic,
 		"GET /api/themes":                              scopePublic,

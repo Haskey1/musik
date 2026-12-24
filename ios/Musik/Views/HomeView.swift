@@ -2,6 +2,7 @@ import SwiftUI
 import UIKit
 
 struct HomeView: View {
+    @State private var sharing: Track?
     @EnvironmentObject var app: AppState
     @EnvironmentObject var player: PlayerController
     @ObservedObject private var artistPhotos = ArtistPhotos.shared
@@ -46,6 +47,7 @@ struct HomeView: View {
         .scrollContentBackground(.hidden)
         .background(CollectionStyle.backdrop)
         .resetScrollOnReselect(tab: 0)
+        .sheet(item: $sharing) { TrackShareView(track: $0) }
         .refreshable {
             await morning.refresh(app.api)
             await loadRecapAvailability()
@@ -201,7 +203,7 @@ struct HomeView: View {
             Shelf(title: "Любимые песни") {
                 ForEach(favTracks) { t in
                     TrackCard(track: t) { player.playMix("favorites", startTrackId: t.id) }
-                        .contextMenu { TrackMenu(track: t) }
+                        .contextMenu { TrackMenu(track: t, sharing: $sharing) }
                 }
             }
         }
@@ -222,7 +224,7 @@ struct HomeView: View {
                         player.play(["track_ids": recTracks.map(\.id), "start_track_id": t.id,
                                      "name": "Похожее на любимое"])
                     }
-                    .contextMenu { TrackMenu(track: t) }
+                    .contextMenu { TrackMenu(track: t, sharing: $sharing) }
                 }
             }
         } else if loaded, let hint = recs.hint {
@@ -253,7 +255,7 @@ struct HomeView: View {
             Shelf(title: "Треки") {
                 ForEach(tracks) { t in
                     TrackCard(track: t) { player.play(["track_id": t.id, "name": t.displayTitle]) }
-                        .contextMenu { TrackMenu(track: t) }
+                        .contextMenu { TrackMenu(track: t, sharing: $sharing) }
                 }
             }
         }

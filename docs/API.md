@@ -267,6 +267,10 @@ Worker подбирает до трёх версий для помеченног
 | PATCH | `/api/rules/{id}` | правка |
 | DELETE | `/api/rules/{id}` | в архив |
 | POST | `/api/rules/undo` | вернуть последнее архивное правило |
+| POST | `/api/share/track` | Профиль. JSON `{track_id, start}`, начало в целых секундах от 0, по умолчанию 0. Возвращает `{url, expires_at}`. Любой с этой ссылкой получает доступ на 30 дней. Для Telegram задайте внешний HTTPS-адрес `MUSIK_PUBLIC_BASE_URL` и откройте путь `/open/preview/` |
+| GET | `/api/share/track/{id}/waveform` | Профиль. 120 амплитуд от 0 до 1 для треков до 30 минут. При недоступности используйте ползунок |
+| GET | `/open/preview/{token}` | Публичная HTML-карточка. На телефоне приоритет у приложения. См. [настройку прямых ссылок](TRACK_LINKS.md). Прослушивание не меняет историю и вкус. Нужен FFmpeg при создании. Снимки в `track-shares` внутри каталога данных очищаются при создании новых ссылок |
+| GET | `/open/preview/{token}/{asset}` | Публичные `cover.jpg` при наличии и `clip.mp3` до 30 секунд с Range. Истёкшие и неизвестные ссылки возвращают 404 |
 | POST | `/api/share/radio` | `{url, token}` — ссылка `/listen/<token>.mp3` |
 | GET | `/api/share/radio` | ссылки профиля. `?all=1` — с отозванными |
 | DELETE | `/api/share/radio/{token}` | отозвать |

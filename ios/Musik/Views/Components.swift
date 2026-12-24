@@ -209,6 +209,7 @@ struct AlbumListRow: View {
 }
 
 struct TrackRow: View {
+    @State private var sharing: Track?
     @ObservedObject private var photos = ArtistPhotos.shared
     @EnvironmentObject var app: AppState
     @EnvironmentObject var player: PlayerController
@@ -262,7 +263,7 @@ struct TrackRow: View {
             }
             .buttonStyle(.plain)
             Menu {
-                TrackMenu(track: track)
+                TrackMenu(track: track, sharing: $sharing)
             } label: {
                 Image(systemName: "ellipsis").font(.body.bold()).foregroundStyle(Theme.cream)
                     .frame(width: 44, height: 48).contentShape(Rectangle())
@@ -272,7 +273,8 @@ struct TrackRow: View {
         }
         .padding(.vertical, 3)
         .listRowSeparator(.hidden)
-        .contextMenu { TrackMenu(track: track) }
+        .contextMenu { TrackMenu(track: track, sharing: $sharing) }
+        .sheet(item: $sharing) { TrackShareView(track: $0) }
     }
 
     private var favoriteIndicator: some View {
@@ -290,6 +292,7 @@ struct TrackMenu: View {
     @EnvironmentObject var player: PlayerController
     @EnvironmentObject var offline: OfflineStore
     let track: Track
+    @Binding var sharing: Track?
 
     var body: some View {
         if offline.isSaved(track.id) {
@@ -304,9 +307,7 @@ struct TrackMenu: View {
         Button {
             player.play(["track_id": track.id, "name": track.displayTitle])
         } label: { Label("Играть трек", systemImage: "play.fill") }
-        if let url = app.shareURL(track: track) {
-            SwiftUI.ShareLink(item: url) { Label("Поделиться", systemImage: "square.and.arrow.up") }
-        }
+        Button { sharing = track } label: { Label("Поделиться", systemImage: "square.and.arrow.up") }
         Button {
             player.startRadio(seed: track.id)
         } label: { Label("Радио от трека", systemImage: "dot.radiowaves.left.and.right") }
