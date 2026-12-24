@@ -49,23 +49,8 @@ struct MistPaletteTransition {
 
 struct MusicMist: View {
     enum Style: Equatable {
-        case radio, banner, recap
-
-        var origin: UnitPoint {
-            switch self {
-            case .radio: return UnitPoint(x: 0.65, y: 0.31)
-            case .banner: return UnitPoint(x: 0.80, y: 0.20)
-            case .recap: return UnitPoint(x: 0.61, y: 0.38)
-            }
-        }
-
-        func span(for size: CGSize) -> CGFloat {
-            switch self {
-            case .radio: return min(size.width, size.height)
-            case .banner: return min(size.width * 0.73, size.height * 2.7)
-            case .recap: return min(size.width * 1.12, size.height * 0.86)
-            }
-        }
+        case home(CGFloat)
+        case recap
     }
 
     struct Light {
@@ -97,6 +82,7 @@ struct MusicMist: View {
         }
     }
 
+    @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
     @State private var isVisible = false
@@ -104,7 +90,7 @@ struct MusicMist: View {
 
     let colors: MistPaletteTransition
     let animate: Bool
-    var style: Style = .radio
+    var style: Style
     var audioActive = false
     var cover: ((Date) -> Cover?)? = nil
     var readLight: ((Bool) -> Light)? = nil
@@ -117,7 +103,7 @@ struct MusicMist: View {
             let palette = paused ? colors.target : colors.palette(at: timeline.date)
             let lighting = reduceMotion ? Light() : (readLight?(audioActive && !paused) ?? Light())
             let cover = self.cover?(timeline.date)
-            Canvas(opaque: true) { context, size in
+            Canvas(opaque: style == .recap) { context, size in
                 draw(in: context, size: size, phase: phase, palette: palette, lighting: lighting, cover: cover)
             }
         }
@@ -132,11 +118,16 @@ struct MusicMist: View {
 
     private func draw(in context: GraphicsContext, size: CGSize, phase: CGFloat,
                       palette: MistPalette, lighting: Light, cover: Cover?) {
-        let span = style.span(for: size)
-        let origin = style.origin
+        if case let .home(pageHeight) = style {
+            drawHome(in: context, size: size, pageHeight: pageHeight, phase: phase,
+                     palette: palette, lighting: lighting)
+            return
+        }
+        let span = min(size.width * 1.12, size.height * 0.86)
+        let origin = UnitPoint(x: 0.61, y: 0.38)
         let level = lighting.glow
         let accent = lighting.accent
-        let spread: CGFloat = style == .recap ? 0.34 : 0.21
+        let spread: CGFloat = 0.34
         let bounds = Path(CGRect(origin: .zero, size: size))
         let warm = Color(hue: palette.primary, saturation: 0.76, brightness: 0.99)
         let cool = Color(hue: palette.secondary, saturation: 0.66, brightness: 0.95)
@@ -182,6 +173,45 @@ struct MusicMist: View {
             drawWake(cover, in: context, tint: cool, lighting: lighting)
             drawHalo(cover, in: context, tint: light, outer: warm, lighting: lighting)
         }
+    }
+
+    // One transparent field spans the recap link and the pager. Its focal point
+    // stays relative to the portrait even when the recap link is unavailable.
+    private func drawHome(in context: GraphicsContext, size: CGSize, pageHeight: CGFloat,
+                          phase: CGFloat, palette: MistPalette, lighting: Light) {
+        let span = min(size.width, pageHeight)
+        guard span > 0 else { return }
+        let dark = scheme == .dark
+        let glow = Double(lighting.glow)
+        let hue = palette.primary
+        let halo = Color(hue: hue, saturation: dark ? 0.50 : 0.36, brightness: 1)
+        let veil = Color(hue: palette.secondary, saturation: dark ? 0.80 : 0.55, brightness: 0.96)
+        let center = CGPoint(x: size.width * 0.76 + span * 0.025 * sin(phase),
+                             y: size.height - pageHeight * 0.56 + span * 0.035 * cos(phase))
+        let bounds = Path(CGRect(origin: .zero, size: size))
+        context.fill(bounds, with: .radialGradient(
+            Gradient(stops: [
+                .init(color: halo.opacity((dark ? 0.72 : 0.54) + glow * 0.10), location: 0),
+                .init(color: halo.opacity(dark ? 0.41 : 0.31), location: 0.36),
+                .init(color: veil.opacity(dark ? 0.14 : 0.11), location: 0.68),
+                .init(color: veil.opacity(0), location: 1)
+            ]),
+            center: center, startRadius: 0, endRadius: span * (0.56 + lighting.accent * 0.055)
+        ))
+
+        guard let textures else { return }
+        drawCloud(textures.outer, in: context, tint: veil, at: center,
+                  width: span * 1.48, height: span * 1.35,
+                  angle: -22 + 12 * sin(phase), opacity: (dark ? 0.28 : 0.18) + glow * 0.08)
+        let waveCenter = CGPoint(x: size.width * 0.56,
+                                 y: size.height * 0.49 + span * 0.035 * sin(phase))
+        drawCloud(textures.wave, in: context, tint: veil, at: waveCenter,
+                  width: size.width * 1.32, height: size.height * 1.15,
+                  angle: 4 * cos(phase), opacity: (dark ? 0.48 : 0.33) + glow * 0.09)
+        drawCloud(textures.wave, in: context, tint: halo,
+                  at: CGPoint(x: waveCenter.x, y: waveCenter.y - span * 0.07),
+                  width: size.width * 1.24, height: size.height * 1.03,
+                  angle: -6 + 4 * sin(phase), opacity: dark ? 0.35 : 0.27)
     }
 
     private func drawWake(_ cover: Cover, in context: GraphicsContext, tint: Color, lighting: Light) {
@@ -236,7 +266,7 @@ struct MusicMist: View {
 }
 
 extension MusicMist {
-    init(colors: MistPaletteTransition, animate: Bool, style: Style = .radio,
+    init(colors: MistPaletteTransition, animate: Bool, style: Style,
          isPlaying: Bool, meter: PlaybackAudioMeter) {
         self.init(colors: colors, animate: animate, style: style, audioActive: isPlaying) { active in
             let levels = meter.read(requestSamples: active)
@@ -248,27 +278,48 @@ extension MusicMist {
 /// Bake soft, irregular opacity once. Each animation frame only moves and tints
 /// these small textures, without evaluating noise or applying a screen-sized blur.
 private struct MusicMistTextures: Sendable {
-    static let shared = MusicMistTextures(core: makeCloud(seed: 19), outer: makeCloud(seed: 57))
+    static let shared = MusicMistTextures(core: makeCloud(seed: 19), outer: makeCloud(seed: 57),
+                                          wave: makeWave())
 
     let core: CGImage?
     let outer: CGImage?
+    let wave: CGImage?
+
+    // Cache the curved, feathered ribbon once. The leading edge stays faint
+    // behind the text, and both ends fade before the texture boundary.
+    private static func makeWave() -> CGImage? {
+        makeTexture(side: 256) { u, v in
+            let axis = -0.83 * u - 0.14 * sin(4.4 * u)
+            let distance = v - axis
+            let width = 0.16 + 0.07 * cos(5 * u)
+            let body = exp(-pow(distance / width, 2))
+            let crest = exp(-pow((distance + 0.048) / 0.036, 2))
+            let taper = 1 - smooth(0.76, 1, max(abs(u), abs(v)))
+            let strength = 0.12 + 0.88 * smooth(-0.65, 0.37, u)
+            return (0.69 * body + 0.31 * crest) * strength * taper
+        }
+    }
 
     private static func makeCloud(seed: UInt32) -> CGImage? {
-        let side = 128
+        makeTexture(side: 128) { u, v in
+            let radius = hypot(u, v)
+            guard radius < 1 else { return 0 }
+            let warpX = u + 0.42 * (noise(2.2 * u + 5, 2.2 * v, seed: seed) - 0.5)
+            let warpY = v + 0.36 * (noise(2.2 * u, 2.2 * v + 5, seed: seed) - 0.5)
+            let shape = 0.61 * noise(2.4 * warpX, 2.7 * warpY, seed: seed)
+                + 0.26 * noise(5.1 * warpX, 6.4 * warpY, seed: seed &+ 71)
+                + 0.13 * noise(10.5 * warpX, 13.2 * warpY, seed: seed &+ 142)
+            return (1 - smooth(0.13, 1, radius)) * smooth(0.16, 0.79, shape)
+        }
+    }
+
+    private static func makeTexture(side: Int, opacity: (Double, Double) -> Double) -> CGImage? {
         var pixels = [UInt8](repeating: 0, count: side * side * 4)
         for y in 0..<side {
             for x in 0..<side {
                 let u = Double(x) / Double(side - 1) * 2 - 1
                 let v = Double(y) / Double(side - 1) * 2 - 1
-                let radius = hypot(u, v)
-                guard radius < 1 else { continue }
-
-                let warpX = u + 0.42 * (noise(2.2 * u + 5, 2.2 * v, seed: seed) - 0.5)
-                let warpY = v + 0.36 * (noise(2.2 * u, 2.2 * v + 5, seed: seed) - 0.5)
-                let shape = 0.61 * noise(2.4 * warpX, 2.7 * warpY, seed: seed)
-                    + 0.26 * noise(5.1 * warpX, 6.4 * warpY, seed: seed &+ 71)
-                    + 0.13 * noise(10.5 * warpX, 13.2 * warpY, seed: seed &+ 142)
-                let alpha = (1 - smooth(0.13, 1, radius)) * smooth(0.16, 0.79, shape)
+                let alpha = opacity(u, v)
                 let value = UInt8((255 * alpha).rounded())
                 let pixel = (y * side + x) * 4
                 pixels[pixel] = value

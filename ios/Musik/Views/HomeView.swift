@@ -102,12 +102,11 @@ struct HomeView: View {
                 .accessibilityLabel("Поиск")
                 .buttonStyle(.plain)
             }
-            if let availability = recapAvailability, availability.available {
-                YearRecapBanner(year: availability.year, animate: animateRadio && !showRecap && !reduceMotion,
-                                radioBackdrop: radioBackdrop) { showRecap = true }
-            }
             RadioCard(morning: morning, heroArtist: heroArtist, fallbackTrackId: heroTrackId,
-                      animate: animateRadio && !showRecap && !reduceMotion, loaded: loaded, backdrop: radioBackdrop)
+                      animate: animateRadio && !showRecap && !reduceMotion, loaded: loaded, backdrop: radioBackdrop,
+                      recapYear: recapAvailability?.available == true ? recapAvailability?.year : nil) {
+                showRecap = true
+            }
         }
         .padding(.horizontal, 16)
         .padding(.top, 12)
@@ -411,7 +410,16 @@ private struct RadioCard: View {
     let fallbackTrackId: Int?
     let animate: Bool
     let loaded: Bool
-    let backdrop: RadioBackdropPresentation
+    @ObservedObject var backdrop: RadioBackdropPresentation
+    let recapYear: Int?
+    let openRecap: () -> Void
+
+    private var paletteTrack: Int? {
+        if page == 0, let id = morning.today?.tracks.first(where: { $0.artwork != nil })?.id {
+            return id
+        }
+        return fallbackTrackId
+    }
 
     private let moods = [
         MoodPreset(name: "Бодрое", icon: "bolt.fill", color: Theme.accent),
@@ -425,14 +433,35 @@ private struct RadioCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            TabView(selection: $page) {
-                MorningCard(store: morning, fallbackArtist: heroArtist, animate: animate && page == 0).tag(0)
-                radio.tag(1)
+            VStack(spacing: 0) {
+                if let recapYear {
+                    YearRecapBanner(year: recapYear, open: openRecap)
+                }
+                TabView(selection: $page) {
+                    MorningCard(store: morning, fallbackArtist: heroArtist).tag(0)
+                    radio.tag(1)
+                }
+                .tabViewStyle(.page(indexDisplayMode: .never))
+                .frame(height: cardHeight)
+                .onChange(of: page) { if $0 == 0 { seen = morning.signature } }
+                .onChange(of: morning.signature) { if page == 0 { seen = $0 } }
             }
-            .tabViewStyle(.page(indexDisplayMode: .never))
-            .frame(height: cardHeight)
-            .onChange(of: page) { if $0 == 0 { seen = morning.signature } }
-            .onChange(of: morning.signature) { if page == 0 { seen = $0 } }
+            .background {
+                MusicMist(colors: backdrop.colors, animate: animate, style: .home(cardHeight),
+                          isPlaying: player.isPlaying, meter: player.audioMeter)
+                    .mask {
+                        LinearGradient(stops: [
+                            .init(color: .clear, location: 0),
+                            .init(color: .white, location: 0.18),
+                            .init(color: .white, location: 0.76),
+                            .init(color: .clear, location: 1)
+                        ], startPoint: .top, endPoint: .bottom)
+                    }
+            }
+            .padding(.horizontal, -16)
+            .task(id: paletteTrack) {
+                if let paletteTrack { await backdrop.loadPalette(for: paletteTrack) }
+            }
             HStack(spacing: 0) {
                 ForEach(0..<2) { i in
                     let fresh = i == 0 && !morning.signature.isEmpty && seen != morning.signature
@@ -453,9 +482,7 @@ private struct RadioCard: View {
 
     private var radio: some View {
             ZStack(alignment: .leading) {
-                RadioArtistBackdrop(presentation: backdrop, artist: heroArtist, fallbackTrackId: fallbackTrackId,
-                                    isPlaying: player.isPlaying, animate: animate && page == 1, loaded: loaded,
-                                    meter: player.audioMeter)
+                RadioArtistBackdrop(presentation: backdrop, artist: heroArtist, loaded: loaded)
                     .allowsHitTesting(false)
 
                 VStack(alignment: .leading, spacing: 12) {
@@ -499,9 +526,11 @@ private struct RadioCard: View {
                     if radioOn, let track = player.current {
                         MarqueeText(text: "\(track.displayArtist) · \(track.displayTitle)", font: .caption)
                             .foregroundStyle(Theme.playerLabel.opacity(0.86))
+                            .shadow(color: Theme.glass.opacity(0.85), radius: 3)
                     }
                 }
-                .padding(22)
+                .padding(.horizontal, 22)
+                .padding(.vertical, 16)
                 .foregroundStyle(Theme.playerLabel)
             }
             .frame(maxHeight: .infinity)

@@ -74,35 +74,8 @@ struct WarmCardModifier: ViewModifier {
 }
 
 extension View {
-    /// Fade only the moving artwork. Controls and labels keep their full opacity.
-    func homeMistEdges() -> some View {
-        let sides = Gradient(stops: [
-            .init(color: .clear, location: 0),
-            .init(color: .white, location: 0.12),
-            .init(color: .white, location: 0.84),
-            .init(color: .clear, location: 1)
-        ])
-        return overlay { LightMistWash() }
-        .mask {
-            LinearGradient(gradient: sides, startPoint: .leading, endPoint: .trailing)
-                .mask(LinearGradient(gradient: sides, startPoint: .top, endPoint: .bottom))
-        }
-        .allowsHitTesting(false)
-    }
-
     func warmCard(radius: CGFloat = 24, padding: CGFloat = 16) -> some View {
         modifier(WarmCardModifier(radius: radius, padding: padding))
-    }
-}
-
-private struct LightMistWash: View {
-    @Environment(\.colorScheme) private var scheme
-    var body: some View {
-        if scheme == .light {
-            LinearGradient(colors: [Theme.background.opacity(0.94), Theme.background.opacity(0.8),
-                                    Theme.background.opacity(0.32)],
-                           startPoint: .leading, endPoint: .trailing)
-        }
     }
 }
 

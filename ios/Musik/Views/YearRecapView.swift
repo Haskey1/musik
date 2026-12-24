@@ -86,10 +86,7 @@ extension ListeningTrack {
 }
 
 struct YearRecapBanner: View {
-    @EnvironmentObject private var player: PlayerController
     let year: Int
-    let animate: Bool
-    @ObservedObject var radioBackdrop: RadioBackdropPresentation
     let open: () -> Void
 
     var body: some View {
@@ -107,24 +104,13 @@ struct YearRecapBanner: View {
                 Spacer(minLength: 0)
                 Image(systemName: "arrow.up.right")
                     .font(.system(size: 16, weight: .semibold))
-                    .frame(width: 42, height: 42)
-                    .background(Theme.glass.opacity(0.4), in: Circle())
-                    .overlay(Circle().strokeBorder(.white.opacity(0.22)))
+                    .frame(width: 44, height: 44)
                     .accessibilityHidden(true)
             }
-            .padding(.horizontal, 19)
-            .padding(.vertical, 16)
+            .padding(.horizontal, 22)
+            .padding(.vertical, 12)
             .foregroundStyle(Theme.cream)
-            .background {
-                ZStack {
-                    MusicMist(colors: radioBackdrop.colors, animate: animate, style: .banner,
-                              isPlaying: player.isPlaying, meter: player.audioMeter)
-                    LinearGradient(colors: [.black.opacity(0.5), .clear],
-                                   startPoint: .leading, endPoint: .trailing)
-                }
-                .homeMistEdges()
-            }
-            .contentShape(RoundedRectangle(cornerRadius: 24))
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityElement(children: .combine)

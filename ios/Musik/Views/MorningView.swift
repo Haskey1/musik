@@ -76,7 +76,6 @@ final class MorningStore: ObservableObject {
 struct MorningCard: View {
     @ObservedObject var store: MorningStore
     let fallbackArtist: String?
-    let animate: Bool
     @ObservedObject private var photos = ArtistPhotos.shared
     @StateObject private var backdrop = RadioBackdropPresentation()
     @State private var artists: [String] = []
@@ -105,6 +104,7 @@ struct MorningCard: View {
                     .allowsHitTesting(false)
                 Text(store.today?.summary ?? (store.failed ? "Выпуск недоступен" : "Загружаем выпуск…"))
                     .font(.subheadline.weight(.medium))
+                    .shadow(color: Theme.glass.opacity(0.85), radius: 3)
                     .allowsHitTesting(false)
                 MoodLayout(spacing: 14) {
                     if let edition = store.today, !edition.tracks.isEmpty {
@@ -130,9 +130,7 @@ struct MorningCard: View {
         .foregroundStyle(Theme.cream)
         .background {
             RadioArtistBackdrop(presentation: backdrop, artist: artists.first ?? fallbackArtist,
-                                fallbackTrackId: store.today?.tracks.first(where: { $0.artwork != nil })?.id,
-                                isPlaying: player.isPlaying, animate: animate, loaded: store.today != nil,
-                                meter: player.audioMeter)
+                                loaded: store.today != nil)
                 .allowsHitTesting(false)
         }
         .task(id: candidates) {

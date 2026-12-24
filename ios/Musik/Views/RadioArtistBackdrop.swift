@@ -12,11 +12,7 @@ struct RadioArtistBackdrop: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     let artist: String?
-    let fallbackTrackId: Int?
-    let isPlaying: Bool
-    let animate: Bool
     let loaded: Bool
-    let meter: PlaybackAudioMeter
 
     private var portraitSource: RadioBackdropPresentation.PortraitSource? {
         if let url = photos.fullURL(for: artist, api: ImageLoader.shared.api) { return .photo(url) }
@@ -25,63 +21,38 @@ struct RadioArtistBackdrop: View {
 
     var body: some View {
         GeometryReader { geometry in
-            ZStack {
-                MusicMist(colors: presentation.colors, animate: animate, isPlaying: isPlaying, meter: meter)
-
-                if let current = presentation.portrait {
-                    portrait(current.image, width: geometry.size.width * 0.76, height: geometry.size.height)
-                        .mask {
-                            LinearGradient(stops: [
-                                .init(color: .clear, location: 0),
-                                .init(color: .white, location: 0.22),
-                                .init(color: .white, location: 0.9),
-                                .init(color: .clear, location: 1),
-                            ], startPoint: .leading, endPoint: .trailing)
-                        }
-                        .frame(width: geometry.size.width, height: geometry.size.height,
-                               alignment: .bottomTrailing)
-                        .id(current.url)
-                        .transition(.opacity)
-                }
-
-                LinearGradient(
-                    stops: [
-                        .init(color: Color.black.opacity(0.5), location: 0),
-                        .init(color: Color.black.opacity(0.24), location: 0.44),
-                        .init(color: .clear, location: 0.8),
-                    ],
-                    startPoint: .leading,
-                    endPoint: .trailing
-                )
-                LinearGradient(colors: [.clear, .clear, Color.black.opacity(0.55)],
-                               startPoint: .top, endPoint: .bottom)
+            if let current = presentation.portrait {
+                let size = geometry.size
+                let width = min(size.width * 0.94, size.height * 1.12)
+                Image(uiImage: current.image)
+                    .resizable()
+                    .scaledToFit()
+                    .mask {
+                        LinearGradient(stops: [
+                            .init(color: .clear, location: 0),
+                            .init(color: .white, location: 0.06),
+                            .init(color: .white, location: 0.73),
+                            .init(color: .clear, location: 1)
+                        ], startPoint: .top, endPoint: .bottom)
+                    }
+                    .frame(width: width, height: size.height, alignment: .bottom)
+                    .position(x: size.width * 0.76, y: size.height * 0.5)
+                    .frame(width: size.width, height: size.height)
+                    .clipped()
+                    .mask {
+                        LinearGradient(stops: [
+                            .init(color: .clear, location: 0.32),
+                            .init(color: .white, location: 0.63)
+                        ], startPoint: .leading, endPoint: .trailing)
+                    }
+                    .id(current.url)
+                    .transition(.opacity)
             }
-            .frame(width: geometry.size.width, height: geometry.size.height)
-            .clipped()
-            .homeMistEdges()
         }
         .task(id: portraitSource) {
             guard let source = portraitSource else { return }
             await presentation.loadPortrait(from: source, animated: !reduceMotion)
         }
-        .task(id: fallbackTrackId) {
-            if let fallbackTrackId { await presentation.loadPalette(for: fallbackTrackId) }
-        }
-    }
-
-    private func portrait(_ image: UIImage, width: CGFloat, height: CGFloat) -> some View {
-        Image(uiImage: image)
-            .resizable()
-            .scaledToFit()
-            .mask {
-                LinearGradient(stops: [
-                    .init(color: .clear, location: 0),
-                    .init(color: .white, location: 0.12),
-                    .init(color: .white, location: 0.94),
-                    .init(color: .clear, location: 1),
-                ], startPoint: .top, endPoint: .bottom)
-            }
-            .frame(width: width, height: height, alignment: .bottomTrailing)
     }
 }
 
