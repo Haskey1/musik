@@ -72,7 +72,7 @@ struct LibraryView: View {
     }
 
     private var catalogTitle: String {
-        if loaded { return "\(tracks.count) \(tracksWord(tracks.count))" }
+        if loaded { return "\(tracks.count.formatted()) \(tracksWord(tracks.count))" }
         return loadFailed ? "Нет данных" : "Загрузка…"
     }
 
@@ -83,7 +83,7 @@ struct LibraryView: View {
                     searching.toggle()
                     if !searching { query = "" }
                 } label: {
-                    Image(systemName: searching ? "xmark" : "magnifyingglass").frame(width: 44, height: 44)
+                    Image(systemName: searching ? "xmark" : "magnifyingglass").tapTarget()
                 }
                 .accessibilityLabel(searching ? "Закрыть поиск" : "Найти в библиотеке")
             }
@@ -100,7 +100,7 @@ struct LibraryView: View {
                 Button { segment = .all } label: {
                     CollectionHero(icon: "music.note.list", label: "В коллекции",
                                    title: catalogTitle,
-                                   detail: "Артисты · \(artists.count)     Альбомы · \(albums.count)", linked: true)
+                                   detail: "Артисты · \(artists.count.formatted())     Альбомы · \(albums.count.formatted())", linked: true)
                 }
                 let layout = typeSize.isAccessibilitySize
                     ? AnyLayout(VStackLayout(spacing: 8)) : AnyLayout(HStackLayout(spacing: 8))
@@ -133,7 +133,7 @@ struct LibraryView: View {
                         .font(.caption.weight(.semibold))
                         .fixedSize()
                         .padding(.horizontal, 5)
-                        .frame(maxWidth: .infinity, minHeight: 40)
+                        .frame(minWidth: 44, maxWidth: .infinity, minHeight: 44)
                         .background(segment == item ? Color(light: 0xF7CFAD, dark: 0x62402A) : .clear,
                                     in: RoundedRectangle(cornerRadius: 10))
                         .contentShape(Rectangle())

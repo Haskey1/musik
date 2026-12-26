@@ -14,6 +14,13 @@ struct RadioArtistBackdrop: View {
     let artist: String?
     let loaded: Bool
     let motion: HomeMistInput.PortraitMotion
+    var textEdge: CGFloat = 0
+    @Environment(\.colorScheme) private var scheme
+
+    static func fadeStart(textEdge: CGFloat, width: CGFloat) -> CGFloat {
+        guard width > 0 else { return 0.32 }
+        return min(0.63, max(0.32, (textEdge + 8) / width))
+    }
 
     private var portraitSource: RadioBackdropPresentation.PortraitSource? {
         if let url = photos.fullURL(for: artist, api: ImageLoader.shared.api) { return .photo(url) }
@@ -25,26 +32,28 @@ struct RadioArtistBackdrop: View {
             if let current = presentation.portrait {
                 let size = geometry.size
                 let width = min(size.width * 0.94, size.height * 1.12)
+                let edge = Self.fadeStart(textEdge: textEdge, width: size.width)
                 Image(uiImage: current.image)
                     .resizable()
                     .scaledToFit()
                     .mask {
                         LinearGradient(stops: [
                             .init(color: .clear, location: 0),
-                            .init(color: .white, location: 0.06),
+                            .init(color: .white, location: 0.14),
                             .init(color: .white, location: 0.73),
                             .init(color: .clear, location: 1)
                         ], startPoint: .top, endPoint: .bottom)
                     }
                     .frame(width: width, height: size.height, alignment: .bottom)
-                    .position(x: size.width * 0.76, y: size.height * 0.5)
+                    .shadow(color: .black.opacity(scheme == .light ? 0.18 : 0), radius: 9, y: 4)
+                    .position(x: size.width * max(0.76, edge + 0.23), y: size.height * 0.5)
                     .modifier(PortraitParallax(motion: motion, span: min(size.width, size.height)))
                     .frame(width: size.width, height: size.height)
                     .clipped()
                     .mask {
                         LinearGradient(stops: [
-                            .init(color: .clear, location: 0.32),
-                            .init(color: .white, location: 0.63)
+                            .init(color: .clear, location: edge),
+                            .init(color: .white, location: min(1, max(0.63, edge + 0.13)))
                         ], startPoint: .leading, endPoint: .trailing)
                     }
                     .id(current.url)

@@ -9,18 +9,23 @@ struct DownloadsView: View {
     let open: (Route) -> Void
     @Environment(\.dynamicTypeSize) private var typeSize
 
+    static func emptyHint(autoSave: Bool) -> String {
+        let manual = "Открой меню трека и выбери «Сохранить на телефон»."
+        return autoSave ? manual + " Любимые треки сохраняются автоматически." : manual
+    }
+
     var body: some View {
         let items = offline.savedTracks
         List {
             Section {
                 VStack(spacing: 10) {
                     CollectionHeader(title: "Сохранённые") {
-                        Button { open(.savedSearch) } label: { Image(systemName: "magnifyingglass").frame(width: 44, height: 44) }
+                        Button { open(.savedSearch) } label: { Image(systemName: "magnifyingglass").tapTarget() }
                             .accessibilityLabel("Поиск в сохранённых")
                     }
                     Button { open(.profile(.storage)) } label: {
                         CollectionHero(icon: "arrow.down.circle", label: "Доступно без сети",
-                                       title: "\(items.count) \(tracksWord(items.count))",
+                                       title: "\(items.count.formatted()) \(tracksWord(items.count))",
                                        detail: items.isEmpty ? "Настроить загрузки" :
                                          CollectionStyle.savedSummary(items, bytes: offline.totalBytes),
                                        motif: .stack, linked: true)
@@ -38,7 +43,7 @@ struct DownloadsView: View {
 
             Section {
                 if items.isEmpty {
-                    EmptyHint(text: "Пока пусто. Сохрани трек через ••• или поставь ♥ — лайкнутые сохраняются сами.")
+                    EmptyHint(text: Self.emptyHint(autoSave: offline.autoSaveFavorites))
                         .listRowBackground(Color.clear)
                 } else {
                     ForEach(Array(items.enumerated()), id: \.element.id) { i, s in

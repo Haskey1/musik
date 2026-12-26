@@ -1,0 +1,29 @@
+# Optional simulator-only UI tests, independent of the production scheme.
+include:
+  - project.yml
+name: MusikReview
+targets:
+  Musik:
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: app.musik.designreview
+  MusikReviewTests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources:
+      - path: MusikReviewTests
+    dependencies:
+      - target: Musik
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_TARGET_NAME: Musik
+schemes:
+  DesignReview:
+    build:
+      targets:
+        Musik: all
+        MusikReviewTests: [test]
+    test:
+      targets:
+        - MusikReviewTests

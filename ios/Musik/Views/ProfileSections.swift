@@ -415,7 +415,7 @@ private struct ShareSection: View {
             }
             .collectionRow()
         }
-        .profileScreen("Share radio")
+        .profileScreen("Поделиться радио")
         .refreshable { await loadShares() }
         .task { await loadShares() }
         .sheet(item: $shareItem) { item in

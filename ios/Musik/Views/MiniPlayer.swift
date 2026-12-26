@@ -42,9 +42,10 @@ struct MiniPlayer: View {
                                 }
                                 .musikPlayerZoom(tab: sourceTab, namespace: zoomNamespace)
                             VStack(alignment: .leading, spacing: 2) {
-                                Text(track.displayTitle).font(.subheadline.weight(.semibold)).lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
-                                Text(track.displayArtist).font(.caption).foregroundStyle(Theme.muted).lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
+                                Text(track.displayTitle).font(.subheadline.weight(.semibold)).lineLimit(typeSize >= .xxLarge ? 2 : 1)
+                                Text(track.displayArtist).font(.caption).foregroundStyle(Theme.muted).lineLimit(typeSize >= .xxLarge ? 2 : 1)
                             }
+                            .fixedSize(horizontal: false, vertical: true)
                             .id(track.id)
                             .transition(.opacity)
                             .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: track.id)
@@ -55,6 +56,7 @@ struct MiniPlayer: View {
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    .accessibilityLabel([track.displayTitle, track.displayArtist].filter { !$0.isEmpty }.joined(separator: ", "))
                     .accessibilityHint("Открывает плеер")
                     .modifier(PlayerSwipe(threshold: 60, onTap: expand))
                     HStack(spacing: 12) {

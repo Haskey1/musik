@@ -158,6 +158,7 @@ struct AlbumCard: View {
 
 /// An artist in a vertical list: avatar, name, track count, a heart when favourite.
 struct ArtistListRow: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
     @EnvironmentObject var app: AppState
     let artist: ArtistItem
 
@@ -167,7 +168,7 @@ struct ArtistListRow: View {
                 ArtistAvatar(artist: artist.artist, coverTrackId: artist.coverTrackId, size: 96, cornerRadius: 22)
                     .frame(width: 44, height: 44)
                 VStack(alignment: .leading) {
-                    Text(artist.artist).lineLimit(1)
+                    Text(artist.artist).lineLimit(typeSize >= .xxLarge ? 2 : 1)
                     Text("\(artist.tracks ?? 0) \(tracksWord(artist.tracks ?? 0))").font(.caption).foregroundStyle(Theme.muted)
                 }
                 Spacer()
@@ -183,6 +184,7 @@ struct ArtistListRow: View {
 
 /// An album in a vertical list: cover, title, artist · track count, a heart when favourite.
 struct AlbumListRow: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
     @EnvironmentObject var app: AppState
     let album: AlbumItem
 
@@ -192,10 +194,10 @@ struct AlbumListRow: View {
                 ArtworkView(trackId: album.coverTrackId, size: 96, fallback: album.album, cornerRadius: 6)
                     .frame(width: 44, height: 44)
                 VStack(alignment: .leading) {
-                    Text(album.album).lineLimit(1)
+                    Text(album.album).lineLimit(typeSize >= .xxLarge ? 2 : 1)
                     Text([album.artist ?? "", "\(album.tracks ?? 0) \(tracksWord(album.tracks ?? 0))", album.game == true ? "OST" : ""]
                         .filter { !$0.isEmpty }.joined(separator: " · "))
-                        .font(.caption).foregroundStyle(Theme.muted).lineLimit(1)
+                        .font(.caption).foregroundStyle(Theme.muted).lineLimit(typeSize >= .xxLarge ? 2 : 1)
                 }
                 Spacer()
                 if app.isFavorite(album: album) {
@@ -209,12 +211,18 @@ struct AlbumListRow: View {
 }
 
 struct TrackRow: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
     @State private var sharing: Track?
     @ObservedObject private var photos = ArtistPhotos.shared
     @EnvironmentObject var app: AppState
     @EnvironmentObject var player: PlayerController
     @EnvironmentObject var offline: OfflineStore
     let track: Track
+    static func durationLabel(_ seconds: Double?) -> String {
+        guard let seconds, seconds.isFinite, seconds > 0, seconds < Double(Int.max) else { return "—" }
+        return formatTime(seconds)
+    }
+
     var unheard = false
     var reason: String?
     var showsFavoriteAtTrailingEdge = false
@@ -251,9 +259,9 @@ struct TrackRow: View {
                         Text([track.artist.nonEmpty ?? track.album, reason].compactMap { $0 }.joined(separator: " · "))
                             .font(.subheadline).foregroundStyle(Theme.muted)
                     }
-                    .lineLimit(1)
+                    .lineLimit(typeSize >= .xxLarge ? 2 : 1)
                     Spacer(minLength: 0)
-                    Text(formatTime(track.duration)).font(.subheadline.monospacedDigit())
+                    Text(Self.durationLabel(track.duration)).font(.subheadline.monospacedDigit())
                         .foregroundStyle(Theme.muted).fixedSize()
                     if isFavorite && showsFavoriteAtTrailingEdge {
                         favoriteIndicator
@@ -269,7 +277,7 @@ struct TrackRow: View {
                     .frame(width: 44, height: 48).contentShape(Rectangle())
             }
             .buttonStyle(.borderless)
-            .accessibilityLabel("Действия с треком")
+            .accessibilityLabel("Действия с треком «\(track.displayTitle)»")
         }
         .padding(.vertical, 3)
         .listRowSeparator(.hidden)
@@ -295,6 +303,7 @@ struct TrackMenu: View {
     @Binding var sharing: Track?
 
     var body: some View {
+        Text(track.displayTitle)
         if offline.isSaved(track.id) {
             Button(role: .destructive) {
                 offline.remove(track.id)

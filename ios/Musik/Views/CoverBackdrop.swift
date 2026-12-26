@@ -22,29 +22,40 @@ struct CoverBackdrop: View {
         ZStack {
             Theme.background
             if let artwork {
-                GeometryReader { geometry in
-                    Image(uiImage: artwork.image)
-                        .resizable()
-                        .scaledToFill()
-                        .frame(width: geometry.size.width, height: geometry.size.height)
-                        .scaleEffect(1.45)
-                        .opacity(0.85)
+                ZStack {
+                    GeometryReader { geometry in
+                        Image(uiImage: artwork.image)
+                            .resizable()
+                            .scaledToFill()
+                            .frame(width: geometry.size.width, height: geometry.size.height)
+                            .scaleEffect(1.45)
+                            .opacity(scheme == .dark ? 0.85 : 0.50)
+                    }
+                    if let tint = artwork.tint {
+                        let primary = Color(tint)
+                        let secondary = scheme == .dark ? primary : Color(artwork.secondary ?? tint)
+                        RadialGradient(colors: [primary.opacity(0.9), primary.opacity(0.4), .clear],
+                                       center: .top, startRadius: 10, endRadius: 620)
+                        RadialGradient(colors: [secondary.opacity(scheme == .dark ? 0.36 : 0.62), .clear],
+                                       center: UnitPoint(x: 0.16, y: 0.62), startRadius: 0, endRadius: 320)
+                    }
                 }
                 .id(ObjectIdentifier(artwork))
                 .transition(.opacity)
-                if let tint = artwork.tint {
-                    RadialGradient(colors: [Color(tint).opacity(0.9), Color(tint).opacity(0.4), .clear],
-                                   center: .top, startRadius: 10, endRadius: 620)
-                    RadialGradient(colors: [Color(tint).opacity(0.36), .clear],
-                                   center: UnitPoint(x: 0.16, y: 0.62), startRadius: 0, endRadius: 320)
-                }
             }
-            Color(light: 0xFFF9F1, dark: 0x000000).opacity(scheme == .dark ? 0.18 : 0.82)
-            LinearGradient(
-                colors: [.clear, Theme.background.opacity(0.1), Theme.background.opacity(0.6)],
-                startPoint: .top,
-                endPoint: .bottom
-            )
+            if scheme == .dark {
+                Color.black.opacity(0.18)
+                LinearGradient(colors: [.clear, Theme.background.opacity(0.1), Theme.background.opacity(0.6)],
+                               startPoint: .top, endPoint: .bottom)
+            } else {
+                // Leave the most colour around the cover, protect the header and transport.
+                LinearGradient(stops: [
+                    .init(color: .white.opacity(0.68), location: 0),
+                    .init(color: .white.opacity(0.42), location: 0.30),
+                    .init(color: .white.opacity(0.68), location: 0.56),
+                    .init(color: .white.opacity(0.79), location: 1)
+                ], startPoint: .top, endPoint: .bottom)
+            }
         }
         .clipped()
         .ignoresSafeArea()
@@ -99,7 +110,10 @@ fileprivate final class PlayerBackdropArtwork {
     let image: UIImage
     let tint: UIColor?
 
-    private init(image: UIImage, tint: UIColor?) {
+    let secondary: UIColor?
+
+    private init(image: UIImage, tint: UIColor?, secondary: UIColor?) {
+        self.secondary = secondary
         self.image = image
         self.tint = tint
     }
@@ -118,7 +132,8 @@ fileprivate final class PlayerBackdropArtwork {
                 image = UIImage(cgImage: rendered)
             }
         }
-        let result = PlayerBackdropArtwork(image: image, tint: CoverColor.color(forArtwork: source))
+        let palette = CoverColor.palette(in: source)
+        let result = PlayerBackdropArtwork(image: image, tint: palette?.primary, secondary: palette?.secondary)
         cache.setObject(result, forKey: source)
         return result
     }
@@ -155,6 +170,10 @@ enum CoverColor {
     /// The most common hue among colourful pixels (12 hue bins, weighted by saturation),
     /// averaged and toned; a near-colourless cover gives a grey of its own lightness.
     static func dominant(in image: UIImage) -> UIColor? {
+        palette(in: image)?.primary
+    }
+
+    static func palette(in image: UIImage) -> (primary: UIColor, secondary: UIColor)? {
         let side = 24
         guard let cg = image.cgImage else { return nil }
         var pixels = [UInt8](repeating: 0, count: side * side * 4)
@@ -188,14 +207,25 @@ enum CoverColor {
         if colourful / count < 0.08 {
             // black-and-white or nearly: a grey, lighter for light covers
             let light = lightSum / count
-            return UIColor(white: 0.30 + 0.25 * light, alpha: 1)
+            let grey = UIColor(white: 0.30 + 0.25 * light, alpha: 1)
+            return (grey, grey)
         }
-        guard let top = bins.max(by: { $0.w < $1.w }), top.w > 0 else { return nil }
-        let base = UIColor(red: top.r / top.w, green: top.g / top.w, blue: top.b / top.w, alpha: 1)
-        var h: CGFloat = 0, s: CGFloat = 0, v: CGFloat = 0, a: CGFloat = 0
-        base.getHue(&h, saturation: &s, brightness: &v, alpha: &a)
-        // mid tones: bright enough to read as the cover's colour, dark enough for white text
-        return UIColor(hue: h, saturation: min(max(s, 0.35), 0.7), brightness: min(max(v * 0.75, 0.38), 0.58), alpha: 1)
+        guard let index = bins.indices.max(by: { bins[$0].w < bins[$1].w }), bins[index].w > 0 else { return nil }
+        func tone(_ i: Int) -> UIColor {
+            let bin = bins[i]
+            let base = UIColor(red: bin.r / bin.w, green: bin.g / bin.w, blue: bin.b / bin.w, alpha: 1)
+            var h: CGFloat = 0, s: CGFloat = 0, v: CGFloat = 0, a: CGFloat = 0
+            base.getHue(&h, saturation: &s, brightness: &v, alpha: &a)
+            return UIColor(hue: h, saturation: min(max(s, 0.35), 0.7),
+                           brightness: min(max(v * 0.75, 0.38), 0.58), alpha: 1)
+        }
+        // Reject adjacent hue bins (including red across the wrap) and tiny accents.
+        let other = bins.indices.filter {
+            let distance = abs($0 - index)
+            return distance >= 2 && distance <= 10 && bins[$0].w >= bins[index].w * 0.12
+        }.max { bins[$0].w < bins[$1].w }
+        let primary = tone(index)
+        return (primary, other.map(tone) ?? primary)
     }
 }
 

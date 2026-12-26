@@ -46,6 +46,22 @@ struct HomeView: View {
         }
         .scrollContentBackground(.hidden)
         .background(CollectionStyle.backdrop)
+        // Keep scrolling labels clear of the clock, even when the pager is off screen.
+        .overlay {
+            GeometryReader { proxy in
+                let top = proxy.safeAreaInsets.top
+                if top > 0 {
+                    LinearGradient(stops: [
+                        .init(color: Theme.background, location: 0.72),
+                        .init(color: .clear, location: 1)
+                    ], startPoint: .top, endPoint: .bottom)
+                    .frame(height: top + 8)
+                    .offset(y: -top)
+                }
+            }
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+        }
         .resetScrollOnReselect(tab: 0)
         .sheet(item: $sharing) { TrackShareView(track: $0) }
         .refreshable {
@@ -400,7 +416,12 @@ struct TipCard: View {
 /// The home radio hero. Artist photos are validated before this view receives
 /// them; unsuitable artwork automatically becomes a soft cover-derived scene.
 private struct RadioCard: View {
-    @ScaledMetric(relativeTo: .body) private var minimumCardHeight: CGFloat = 390
+    @ScaledMetric(relativeTo: .body) private var scaledHeight: CGFloat = 390
+    @Environment(\.dynamicTypeSize) private var textSize
+    @State private var showDots = true
+    private var minimumCardHeight: CGFloat {
+        HomeLayout.heroHeight(scaledHeight, banner: recapYear != nil, mini: player.current != nil, size: textSize)
+    }
     @State private var contentHeight: CGFloat = 0
     private var cardHeight: CGFloat { max(minimumCardHeight, contentHeight) }
     @ScaledMetric(relativeTo: .body) private var headlineWidth: CGFloat = 180
@@ -428,10 +449,10 @@ private struct RadioCard: View {
     }
 
     private let moods = [
-        MoodPreset(name: "Бодрое", icon: "bolt.fill", color: Theme.accent),
-        MoodPreset(name: "Спокойное", icon: "leaf.fill", color: Theme.teal),
-        MoodPreset(name: "Весёлое", icon: "face.smiling", color: Theme.accentBright),
-        MoodPreset(name: "Грустное", icon: "cloud.rain.fill", color: Color(hex: 0x7E665B)),
+        MoodPreset(name: "Бодрое", icon: "bolt.fill", color: .energy),
+        MoodPreset(name: "Спокойное", icon: "leaf.fill", color: .calm),
+        MoodPreset(name: "Весёлое", icon: "face.smiling", color: .happy),
+        MoodPreset(name: "Грустное", icon: "cloud.rain.fill", color: .sad),
     ]
 
     private var radioOn: Bool { player.current != nil && !player.fixed && !player.offlineMode }
@@ -519,6 +540,13 @@ private struct RadioCard: View {
                 }
             }
             .frame(maxWidth: .infinity)
+            .onGeometryChange(for: Bool.self) { proxy in
+                proxy.frame(in: .scrollView(axis: .vertical)).minY >= 0
+            } action: { showDots = $0 }
+            .opacity(showDots ? 1 : 0)
+            .allowsHitTesting(showDots)
+            .accessibilityHidden(!showDots)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: showDots)
             moodButtons
         }
     }
@@ -599,7 +627,7 @@ private struct RadioCard: View {
     private struct MoodPreset: Identifiable {
         let name: String
         let icon: String
-        let color: Color
+        let color: MoodSwatch
         var id: String { name }
     }
 }
@@ -642,18 +670,43 @@ private extension View {
     }
 }
 
+enum HomeLayout {
+    static func heroHeight(_ scaled: CGFloat, banner: Bool, mini: Bool, size: DynamicTypeSize) -> CGFloat {
+        banner && mini && size <= .large ? max(320, scaled - 40) : scaled
+    }
+}
+
+// Opaque endpoints keep the label contrast independent of the moving mist.
+enum MoodSwatch: CaseIterable {
+    case energy, calm, happy, sad
+
+    func colors(dark: Bool) -> (start: UInt32, end: UInt32, ink: UInt32) {
+        switch (self, dark) {
+        case (.energy, true): return (0xFF9850, 0xED762D, 0x201007)
+        case (.happy, true): return (0xFFB672, 0xF99250, 0x201007)
+        case (.calm, true): return (0x97BEA0, 0x79A48A, 0x102016)
+        case (.calm, false): return (0x436B51, 0x355842, 0xFFFFFF)
+        case (.energy, false): return (0xA4420A, 0x853306, 0xFFFFFF)
+        case (.happy, false): return (0x974616, 0x79320C, 0xFFFFFF)
+        case (.sad, _): return (0x755B51, 0x5D473F, 0xFFFFFF)
+        }
+    }
+}
+
 private struct MoodHeroButtonStyle: ButtonStyle {
+    @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    let color: Color
+    let color: MoodSwatch
 
     func makeBody(configuration: Configuration) -> some View {
+        let fill = color.colors(dark: scheme == .dark)
         configuration.label
             .font(.footnote.weight(.semibold))
             .padding(.horizontal, 15)
             .padding(.vertical, 12)
             .background {
                 Capsule()
-                    .fill(LinearGradient(colors: [color.opacity(0.98), color.opacity(0.66)],
+                    .fill(LinearGradient(colors: [Color(hex: fill.start), Color(hex: fill.end)],
                                          startPoint: .topLeading, endPoint: .bottomTrailing))
                     .overlay(alignment: .topLeading) {
                         HStack(spacing: 5) {
@@ -667,7 +720,7 @@ private struct MoodHeroButtonStyle: ButtonStyle {
                     }
             }
             .overlay(Capsule().stroke(Color.white.opacity(0.12)))
-            .foregroundStyle(.white)
+            .foregroundStyle(Color(hex: fill.ink))
             .scaleEffect(configuration.isPressed && !reduceMotion ? 0.96 : 1)
     }
 }

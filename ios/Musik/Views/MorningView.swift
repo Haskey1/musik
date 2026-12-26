@@ -80,6 +80,7 @@ struct MorningCard: View {
     @ObservedObject private var photos = ArtistPhotos.shared
     @StateObject private var backdrop = RadioBackdropPresentation()
     @State private var artists: [String] = []
+    @State private var titleWidth: CGFloat = 0
     @EnvironmentObject private var player: PlayerController
 
     private var candidates: [String] {
@@ -102,9 +103,12 @@ struct MorningCard: View {
                     .allowsHitTesting(false)
                 Text("Утренний\nвыпуск")
                     .musikDisplay(40).fixedSize(horizontal: false, vertical: true)
+                    .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { titleWidth = $0 }
                     .allowsHitTesting(false)
                 Text(store.today?.summary ?? (store.failed ? "Выпуск недоступен" : "Загружаем выпуск…"))
                     .font(.subheadline.weight(.medium))
+                    .frame(maxWidth: max(180, titleWidth), alignment: .leading)
+                    .fixedSize(horizontal: false, vertical: true)
                     .shadow(color: Theme.glass.opacity(0.85), radius: 3)
                     .allowsHitTesting(false)
                 MoodLayout(spacing: 14) {
@@ -131,7 +135,7 @@ struct MorningCard: View {
         .foregroundStyle(Theme.cream)
         .background {
             RadioArtistBackdrop(presentation: backdrop, artist: artists.first ?? fallbackArtist,
-                                loaded: store.today != nil, motion: motion)
+                                loaded: store.today != nil, motion: motion, textEdge: 22 + max(180, titleWidth))
                 .allowsHitTesting(false)
         }
         .task(id: candidates) {

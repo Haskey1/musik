@@ -197,16 +197,16 @@ struct MusicMist: View {
         let sweep = interaction.pageSweep
         let travel = 1 - interaction.pageProgress
         let hue = palette.primary
-        let halo = Color(hue: hue, saturation: dark ? 0.50 : 0.36, brightness: 1)
-        let veil = Color(hue: palette.secondary, saturation: dark ? 0.80 : 0.55, brightness: 0.96)
+        let halo = Color(hue: hue, saturation: dark ? 0.50 : 0.52, brightness: dark ? 1 : 0.95)
+        let veil = Color(hue: palette.secondary, saturation: dark ? 0.80 : 0.71, brightness: dark ? 0.96 : 0.88)
         let portraitY = size.height - HomeMistInput.bleed - pageHeight * 0.56
         let center = CGPoint(x: size.width * 0.74 + span * (0.035 * sin(phase) - 0.23 * sweep) + dx * 0.6,
                              y: portraitY + span * 0.04 * cos(phase) + dy * 0.6)
         let bounds = Path(CGRect(origin: .zero, size: size))
         context.fill(bounds, with: .radialGradient(
             Gradient(stops: [
-                .init(color: halo.opacity((dark ? 0.72 : 0.54) + glow * 0.23), location: 0),
-                .init(color: halo.opacity((dark ? 0.41 : 0.31) + glow * 0.16), location: 0.36),
+                .init(color: halo.opacity((dark ? 0.72 : 0.65) + glow * 0.23), location: 0),
+                .init(color: halo.opacity((dark ? 0.41 : 0.38) + glow * 0.16), location: 0.36),
                 .init(color: veil.opacity(dark ? 0.14 : 0.11), location: 0.68),
                 .init(color: veil.opacity(0), location: 1)
             ]),
@@ -235,12 +235,12 @@ struct MusicMist: View {
         drawCloud(textures.wave, in: context, tint: veil, at: waveCenter,
                   width: size.width * 1.78, height: size.height * (1.12 + bass * 0.16),
                   angle: 4 * cos(phase) - 16 * travel,
-                  opacity: (dark ? 0.50 : 0.36) + glow * 0.23 + Double(sweep) * 0.15)
+                  opacity: (dark ? 0.50 : 0.55) + glow * 0.23 + Double(sweep) * 0.15)
         drawCloud(textures.wave, in: context, tint: halo,
                   at: CGPoint(x: waveCenter.x + dx * 0.35, y: waveCenter.y - span * 0.08 + dy * 0.35),
                   width: size.width * 1.66, height: size.height * 1.02,
                   angle: -6 + 4 * sin(phase) + 12 * travel,
-                  opacity: (dark ? 0.36 : 0.27) + Double(bass) * 0.17 + Double(sweep) * 0.17)
+                  opacity: (dark ? 0.36 : 0.39) + Double(bass) * 0.17 + Double(sweep) * 0.17)
     }
 
     private func drawWake(_ cover: Cover, in context: GraphicsContext, tint: Color, lighting: Light) {

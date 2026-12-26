@@ -59,7 +59,7 @@ struct NowPlayingView: View {
                             SeekBar(active: !showEqualizer).id(player.trackOccurrence)
                             transport
                             actions(track)
-                            similarButton(track)
+                            similarButton
                         }
                         VStack(spacing: 14) {
                             switch pane {
@@ -327,7 +327,7 @@ struct NowPlayingView: View {
             } label: {
                 Image(systemName: player.disliked ? "hand.thumbsdown.fill" : "hand.thumbsdown")
                     .foregroundStyle(player.disliked ? Theme.accentBright : Theme.playerLabel)
-                    .frame(minHeight: 44)
+                    .tapTarget()
             }
             .disabled(player.busy)
             .accessibilityLabel(player.disliked ? "Снять дизлайк" : "Дизлайк и пропустить")
@@ -335,7 +335,7 @@ struct NowPlayingView: View {
                 player.userNavigate(previous: true)
             } label: {
                 Image(systemName: "backward.end.fill").font(.title2)
-                    .frame(width: 44, height: 44)
+                    .tapTarget()
             }
             .accessibilityLabel("Предыдущий трек")
             Button {
@@ -347,13 +347,13 @@ struct NowPlayingView: View {
                         .frame(width: 60, height: 60)
                         .shadow(color: Theme.accent.opacity(0.32), radius: 18, y: 8)
                     if player.isBuffering || player.busy {
-                        ProgressView().tint(.white)
+                        ProgressView().tint(Theme.onAccent)
                     } else {
                         Image(systemName: player.showsPause ? "pause.fill" : "play.fill")
                             .contentTransition(.symbolEffect(.replace))
                             .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: player.showsPause)
                             .font(.system(size: 24, weight: .bold))
-                            .foregroundStyle(.white)
+                            .foregroundStyle(Theme.onAccent)
                     }
                 }
             }
@@ -362,7 +362,7 @@ struct NowPlayingView: View {
                 player.userNavigate(previous: false)
             } label: {
                 Image(systemName: "forward.end.fill").font(.title2)
-                    .frame(width: 44, height: 44)
+                    .tapTarget()
             }
             .disabled(player.busy)
             .accessibilityLabel("Следующий трек")
@@ -428,37 +428,29 @@ struct NowPlayingView: View {
         .padding(.horizontal, 24)
     }
 
-    private func similarButton(_ track: Track) -> some View {
+    private var similarButton: some View {
         Button {
             Haptics.press()
             player.playSimilarNow()
         } label: {
-            VStack(spacing: 3) {
-                Text("Похожее на трек")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(Theme.accentBright)
-                HStack(spacing: 6) {
-                    Image(systemName: "play.fill").font(.footnote)
-                    Text(track.displayTitle)
-                        .font(.headline)
-                        .lineLimit(1)
-                }
+            Label("Включить похожие треки", systemImage: "play.fill")
+                .font(.headline)
                 .foregroundStyle(Theme.playerLabel)
-            }
-            .frame(maxWidth: .infinity)
-            .frame(minHeight: 56)
-            .background {
-                RoundedRectangle(cornerRadius: 18, style: .continuous)
-                    .fill(Theme.glass.opacity(0.24))
-                    .overlay {
-                        RoundedRectangle(cornerRadius: 18, style: .continuous)
-                            .fill(LinearGradient(colors: [Theme.accent.opacity(0.24), .clear,
-                                                         Theme.accentBright.opacity(0.12)],
-                                                 startPoint: .topLeading, endPoint: .bottomTrailing))
-                    }
-            }
-            .overlay(RoundedRectangle(cornerRadius: 18).stroke(Theme.playerLabel.opacity(0.12)))
-            .contentShape(RoundedRectangle(cornerRadius: 18))
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: .infinity)
+                .frame(minHeight: 56)
+                .background {
+                    RoundedRectangle(cornerRadius: 18, style: .continuous)
+                        .fill(Theme.glass.opacity(0.24))
+                        .overlay {
+                            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                                .fill(LinearGradient(colors: [Theme.accent.opacity(0.24), .clear,
+                                                             Theme.accentBright.opacity(0.12)],
+                                                     startPoint: .topLeading, endPoint: .bottomTrailing))
+                        }
+                }
+                .overlay(RoundedRectangle(cornerRadius: 18).stroke(Theme.playerLabel.opacity(0.12)))
+                .contentShape(RoundedRectangle(cornerRadius: 18))
         }
         .buttonStyle(.plain)
         .disabled(player.busy || !player.networkUp)

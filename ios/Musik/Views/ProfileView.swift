@@ -39,7 +39,7 @@ struct ProfileView: View {
     private var header: some View {
         CollectionHeader(title: "Профиль") {
             NavigationLink(value: Route.profile(.server)) {
-                Image(systemName: "person").frame(width: 44, height: 44)
+                Image(systemName: "person").tapTarget()
             }
             .accessibilityLabel("Сервер и аккаунт")
         }
@@ -54,7 +54,7 @@ struct ProfileView: View {
         .buttonStyle(.plain)
         .accessibilityLabel("Радио, твой музыкальный вкус")
         .accessibilityValue(confidence.map {
-            "\(tasteStatus), \($0.formatted(.percent.precision(.fractionLength(0))))"
+            "\(tasteStatus), уверенность рекомендаций \($0.formatted(.percent.precision(.fractionLength(0))))"
         } ?? tasteStatus)
     }
 
@@ -65,7 +65,7 @@ struct ProfileView: View {
 
         return layout {
             shortcut(.statistics, "Статистика", "chart.bar.xaxis", subtitle: "Неделя и год")
-            shortcut(.share, "Share radio", "waveform", subtitle: "Эфир для друзей")
+            shortcut(.share, "Поделиться радио", "waveform", subtitle: "Эфир для друзей")
         }
     }
 
@@ -159,7 +159,12 @@ struct ProfileView: View {
     }
 
     private var confidence: Double? {
-        profile.map { min(1, max(0, $0.confidence ?? 0)) }
+        Self.displayConfidence(profile?.confidence)
+    }
+
+    static func displayConfidence(_ value: Double?) -> Double? {
+        guard let value, value.isFinite else { return nil }
+        return min(1, max(0, value))
     }
 
     private var storageSubtitle: String {

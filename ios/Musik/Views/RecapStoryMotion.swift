@@ -99,7 +99,7 @@ struct RecapMosaic: View {
                         let i = ((y + ny) * (2 * nx + 1) + x + nx) % tracks.count
                         guard let art = artwork[i] else { continue }
                         let slide = reduced ? 0 : 0.13 * sin(time * 0.68 + Double(y))
-                        let scale = (unit - 4) / 128 * (0.32 + 0.68 * phase)
+                        let scale = (unit - 4) / 128 * CGFloat(0.32 + 0.68 * phase)
                         var tile = context
                         tile.opacity = phase
                         tile.translateBy(x: (CGFloat(x) + slide) * unit, y: (CGFloat(y) + 0.42 * (1 - phase)) * unit)
