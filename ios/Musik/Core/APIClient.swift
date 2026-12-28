@@ -156,6 +156,9 @@ final class APIClient: @unchecked Sendable {
                              body: [String: Any]?, redirectOn401: Bool,
                              timeout: TimeInterval?, baseURL: String) async throws -> Data {
         var req = URLRequest(url: try url(path, query: query, baseURL: baseURL))
+        if path == "/api/services/yandex", body?["token"] != nil, req.url?.scheme?.lowercased() != "https" {
+            throw APIError(status: 400, code: "https_required", message: "Для передачи токена подключитесь к Musik по HTTPS.")
+        }
         req.httpMethod = method
         if let timeout { req.timeoutInterval = timeout }
         req.setValue("application/json", forHTTPHeaderField: "Accept")
@@ -183,6 +186,32 @@ final class APIClient: @unchecked Sendable {
                            message: env?.error ?? "Ошибка сервера (HTTP \(status))")
         }
         return data
+    }
+
+    func uploadServiceFile(_ file: URL, revision: String) async throws {
+        let access = file.startAccessingSecurityScopedResource()
+        defer { if access { file.stopAccessingSecurityScopedResource() } }
+        let format = file.pathExtension.lowercased()
+        guard ["mp3", "m4a", "flac", "opus", "ogg", "wav"].contains(format),
+              let size = try file.resourceValues(forKeys: [.fileSizeKey]).fileSize,
+              size > 0, size <= 64 * 1024 * 1024 else {
+            throw APIError(status: 422, code: "format", message: "Поддерживаются MP3, M4A, FLAC, Opus, Ogg и WAV до 64 МБ.")
+        }
+        var request = URLRequest(url: try url("/api/services/yandex/files"))
+        request.httpMethod = "POST"
+        request.timeoutInterval = 95
+        for (name, value) in authHeaders() { request.setValue(value, forHTTPHeaderField: name) }
+        request.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
+        request.setValue(revision, forHTTPHeaderField: "X-Musik-Revision")
+        request.setValue(format, forHTTPHeaderField: "X-Musik-Format")
+        let (data, response) = try await session.upload(for: request, fromFile: file)
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        if status == 401, let handler = onUnauthorized { await handler() }
+        struct Receipt: Decodable { let queued: Bool }
+        guard status == 200, (try? decoder.decode(Receipt.self, from: data))?.queued == true else {
+            let error = try? decoder.decode(ErrorEnvelope.self, from: data)
+            throw APIError(status: status, code: error?.code, message: error?.error ?? "Сервер не подтвердил загрузку.")
+        }
     }
 
     func decode<T: Decodable>(_ type: T.Type, from data: Data) throws -> T {

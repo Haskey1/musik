@@ -275,6 +275,7 @@ final class AppState: ObservableObject {
 
     private var favoriteMutation = 0
     private var favoriteSession = 0
+    var sessionGeneration: Int { favoriteSession }
     private var favoriteRequests: [Int: (UUID, Task<Bool?, Never>)] = [:]
 
     func refreshFavorites() async {

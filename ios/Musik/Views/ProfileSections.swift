@@ -16,6 +16,7 @@ struct ProfileSectionView: View {
             case .share: ShareSection()
             case .server: ServerSection()
             case .replacements: TrackReplacementsView()
+            case .services: MusicServicesView()
             }
         }
         .toolbar(.visible, for: .navigationBar)

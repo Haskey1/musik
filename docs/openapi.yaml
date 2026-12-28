@@ -25,6 +25,69 @@ components:
       name: X-CSRF-Token
       description: Required together with the session cookie for multi-user state changes.
   schemas:
+    MusicServiceTrack:
+      type: object
+      required:
+      - id
+      - title
+      - artist
+      - pending
+      - failed
+      properties:
+        id:
+          type: string
+        title:
+          type: string
+        artist:
+          type: string
+        track_id:
+          type: integer
+          format: int64
+          nullable: true
+        pending:
+          type: boolean
+        failed:
+          type: boolean
+        imported_at:
+          type: string
+          nullable: true
+    MusicServiceState:
+      type: object
+      required:
+      - linked
+      - revision
+      - tracks
+      - history
+      - daily
+      properties:
+        has_source:
+          type: boolean
+        can_upload:
+          type: boolean
+        linked:
+          type: boolean
+        revision:
+          type: string
+        account:
+          type: string
+        daily:
+          type: boolean
+        issue:
+          type: string
+        updated:
+          type: string
+          format: date-time
+        added:
+          type: integer
+          nullable: true
+        tracks:
+          type: array
+          items:
+            $ref: '#/components/schemas/MusicServiceTrack'
+        history:
+          type: array
+          items:
+            $ref: '#/components/schemas/MusicServiceTrack'
     TrackReplacement:
       type: object
       required: [track_id, artist, title, duration, status, revision, candidates]
@@ -382,6 +445,132 @@ security:
 - bearerAuth: []
 - cookieAuth: []
 paths:
+  /api/services/yandex/files:
+    post:
+      summary: Stage one matching owned audio file for the profile's Yandex likes
+      parameters:
+      - in: header
+        name: X-Musik-Revision
+        required: true
+        schema:
+          type: string
+          pattern: ^[0-9a-f]{64}$
+      - in: header
+        name: X-Musik-Format
+        required: true
+        schema:
+          type: string
+          enum:
+          - mp3
+          - m4a
+          - flac
+          - opus
+          - ogg
+          - wav
+      requestBody:
+        required: true
+        content:
+          application/octet-stream:
+            schema:
+              type: string
+              format: binary
+              maxLength: 67108864
+      responses:
+        '200':
+          description: Queued for import
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - queued
+                properties:
+                  queued:
+                    type: boolean
+        '409':
+          description: Binding changed
+        '413':
+          description: Size outside 1..67108864 or no Content-Length
+        '415':
+          description: Unsupported format
+        '422':
+          description: Not permitted, invalid file or no new match
+        '503':
+          description: Services unavailable
+  /api/services/profile:
+    get:
+      summary: Resolve the authenticated device profile
+      responses:
+        '200':
+          description: Bound Musik profile
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  profile_id:
+                    type: string
+        '403':
+          description: Multi-user device token required
+  /api/services/yandex:
+    get:
+      summary: Read Yandex likes, local matches and owned imports
+      responses:
+        '200':
+          description: Profile service state
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MusicServiceState'
+        '409':
+          description: Account changed
+        '422':
+          description: Binding or input not valid
+        '503':
+          description: Integration unavailable
+    post:
+      summary: Manage Yandex binding, favorites and owned files
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - action
+              - revision
+              properties:
+                action:
+                  type: string
+                  enum:
+                  - connect
+                  - disconnect
+                  - sync
+                  - daily
+                  - import
+                  - favorites
+                revision:
+                  type: string
+                token:
+                  type: string
+                  writeOnly: true
+                  description: Only for connect
+                enabled:
+                  type: boolean
+                  description: Required for daily
+      responses:
+        '200':
+          description: Profile service state
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MusicServiceState'
+        '409':
+          description: Account changed
+        '422':
+          description: Binding or input not valid
+        '503':
+          description: Integration unavailable
   /api/health:
     get:
       security: []

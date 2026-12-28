@@ -240,6 +240,15 @@ struct LibraryView: View {
     @ViewBuilder
     private var favoritesSection: some View {
         let favTracks = CatalogFilter(query, mode: .phrase).tracks((favorites.tracks ?? []).map(\.asTrack))
+        if query.isEmpty {
+            Section {
+                NavigationLink(value: Route.profile(.services)) {
+                    Label("Яндекс Музыка", systemImage: "heart.circle")
+                        .foregroundStyle(Theme.accentBright)
+                }
+                .collectionRow()
+            }
+        }
         Section("Песни") {
             ForEach(favTracks) { t in
                 TrackRow(track: t) { player.playMix("favorites", startTrackId: t.id) }

@@ -343,17 +343,17 @@ struct NowPlayingView: View {
             } label: {
                 ZStack {
                     Circle()
-                        .fill(Theme.accent)
+                        .fill(Color(light: 0x963E0B, dark: 0xCD5614))
                         .frame(width: 60, height: 60)
                         .shadow(color: Theme.accent.opacity(0.32), radius: 18, y: 8)
                     if player.isBuffering || player.busy {
-                        ProgressView().tint(Theme.onAccent)
+                        ProgressView().tint(.white)
                     } else {
                         Image(systemName: player.showsPause ? "pause.fill" : "play.fill")
                             .contentTransition(.symbolEffect(.replace))
                             .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: player.showsPause)
                             .font(.system(size: 24, weight: .bold))
-                            .foregroundStyle(Theme.onAccent)
+                            .foregroundStyle(.white)
                     }
                 }
             }

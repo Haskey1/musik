@@ -3,7 +3,7 @@ import SwiftUI
 /// The sub-screens of the profile. The tab itself is only a short menu; every group of
 /// settings lives on its own screen (see ProfileSections.swift).
 enum ProfileSection: String, Hashable {
-    case taste, statistics, playback, storage, hidden, share, server, replacements
+    case taste, statistics, playback, storage, hidden, share, server, replacements, services
 }
 
 struct ProfileView: View {
@@ -91,6 +91,8 @@ struct ProfileView: View {
                 row(.playback, "Воспроизведение", "play", subtitle: "Качество, переходы, вибрация")
                 settingsDivider
                 row(.storage, "Загрузки и память", "arrow.down.to.line", subtitle: storageSubtitle)
+                settingsDivider
+                row(.services, "Сервисы", "link", subtitle: "Яндекс Музыка и VK Музыка")
                 settingsDivider
                 row(.hidden, "Скрыто и реже", "eye.slash", subtitle: "Треки и артисты")
             }
