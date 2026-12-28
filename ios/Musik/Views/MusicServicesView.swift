@@ -7,6 +7,7 @@ struct MusicServiceTrack: Identifiable, Decodable {
     let trackId: Int?
     let pending, failed: Bool
     let importedAt: String?
+    let source: String?
 
     var status: String {
         if let importedAt { return "Загружен · " + serviceDate(importedAt) }
@@ -30,6 +31,11 @@ struct MusicServiceState: Decodable {
     let issue, account, updated: String?
     let added: Int?
     let canUpload, hasSource: Bool?
+    let morning: MorningPlan?
+    let playlists: [String: String]?
+    let timezone, morningDay: String?
+    let lastQueued: Int?
+    let failedSources: [String]?
     let tracks, history: [MusicServiceTrack]
     var matched: Set<Int> { Set(tracks.compactMap(\.trackId)) }
     var missing: [MusicServiceTrack] { tracks.filter { $0.trackId == nil } }
@@ -37,6 +43,11 @@ struct MusicServiceState: Decodable {
 
 @MainActor
 struct MusicServicesView: View {
+    enum Page: String {
+        case services = "Сервисы", yandex = "Яндекс Музыка", likes = "Любимое"
+        case history = "Загружено", account = "Аккаунт"
+    }
+    var page: Page = .services
     @EnvironmentObject private var app: AppState
     @Environment(\.scenePhase) private var phase
     @State private var state: MusicServiceState?
@@ -55,33 +66,39 @@ struct MusicServicesView: View {
     var body: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 14) {
-                CollectionHeader(title: "Сервисы") {
-                    Button { Task { await run() } } label: {
-                        Image(systemName: "arrow.clockwise").tapTarget()
-                    }.accessibilityLabel("Обновить статус")
-                }
-                if busy { ProgressView("Обновляем данные…") }
+                if page == .services {
+                    VStack(spacing: 0) {
+                        destination(.yandex, "waveform", serviceStatus)
+                        Divider()
+                        vk
+                    }.collectionPanel()
+                } else if busy { ProgressView("Обновляем данные…") }
                 if let message {
                     Text(message).font(.subheadline).foregroundStyle(Theme.accentBright)
                 }
-                if let state {
+                if page != .services, let state {
                     if state.linked && !replacing && state.issue == nil {
-                        library(state)
+                        switch page {
+                        case .yandex: settings(state)
+                        case .likes: library(state)
+                        case .history: history(state)
+                        case .account: account(state)
+                        case .services: EmptyView()
+                        }
                     } else {
                         connection(state)
                     }
-                } else if !busy {
+                } else if page != .services && !busy {
                     Button { Task { await run() } } label: {
                         Label("Яндекс Музыка · повторить подключение", systemImage: "arrow.clockwise")
                     }.buttonStyle(.bordered)
                 }
-                if state?.linked != true || replacing || state?.issue != nil { vk }
             }
             .padding(.horizontal, 16)
             .padding(.bottom, 32)
-            .disabled(busy)
+            .disabled(busy && page != .services)
         }
-        .collectionScreen("Сервисы")
+        .collectionScreen(page.rawValue)
         .task { await run() }
         .refreshable { await run() }
         .onChange(of: phase) { _, value in
@@ -135,7 +152,72 @@ struct MusicServicesView: View {
             Spacer()
             Text("Скоро").font(.caption.weight(.medium))
         }
-        .foregroundStyle(Theme.muted).padding(16).collectionPanel()
+        .foregroundStyle(Theme.muted).padding(16)
+    }
+
+    private var serviceStatus: String {
+        guard let state else { return busy ? "Проверяем подключение…" : "Проверить подключение" }
+        if state.issue != nil { return "Обновить доступ" }
+        return state.linked ? "Подключено · " + (state.account ?? "") : "Подключить"
+    }
+
+    private func row(_ title: String, _ symbol: String, _ detail: String) -> some View {
+        HStack(spacing: 14) {
+            Image(systemName: symbol).foregroundStyle(Theme.accentBright).frame(width: 26)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(title).font(.headline)
+                Text(detail).font(.subheadline).foregroundStyle(Theme.muted)
+            }
+            Spacer()
+            Image(systemName: "chevron.right").foregroundStyle(Theme.muted).font(.caption)
+        }.padding(16).contentShape(Rectangle())
+    }
+
+    private func destination(_ target: Page, _ icon: String, _ detail: String) -> some View {
+        NavigationLink { MusicServicesView(page: target) } label: {
+            row(target.rawValue, icon, detail)
+        }.buttonStyle(.plain)
+    }
+
+    @ViewBuilder private func settings(_ data: MusicServiceState) -> some View {
+        VStack(spacing: 0) {
+            destination(.likes, "heart.fill", "В Musik \(data.tracks.count - data.missing.count) из \(data.tracks.count)")
+            Divider()
+            destination(.history, "arrow.down.circle", "Треков · \(data.history.count)")
+        }.collectionPanel()
+        Text("Настройки").font(.subheadline).foregroundStyle(Theme.muted).padding(.leading, 14)
+        VStack(spacing: 0) {
+            if let plan = data.morning {
+                NavigationLink { MorningSettingsView(data: data, plan: plan) } label: {
+                    row("Утренние загрузки", "sunrise.fill",
+                        plan.enabled && data.hasSource != true ? "Нужна папка на сервере" : plan.summary)
+                }.buttonStyle(.plain)
+                Divider()
+            }
+            destination(.account, "person.crop.circle", serviceStatus)
+        }.collectionPanel()
+    }
+
+    private func account(_ data: MusicServiceState) -> some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Label(serviceStatus, systemImage: "person.crop.circle")
+            Divider()
+            Button("Сменить аккаунт") { replacing = true; message = nil }
+            Button("Отключить", role: .destructive) { disconnect = true }
+        }.frame(maxWidth: .infinity, alignment: .leading).padding(16).collectionPanel()
+    }
+
+    @ViewBuilder private func history(_ data: MusicServiceState) -> some View {
+        let days = Dictionary(grouping: data.history) { String(($0.importedAt ?? "").prefix(10)) }
+        if days.isEmpty { Text("С этого аккаунта ещё ничего не загружали.").foregroundStyle(Theme.muted) }
+        ForEach(days.keys.sorted(by: >), id: \.self) { date in
+            let sources = Dictionary(grouping: days[date] ?? []) { $0.source ?? "Любимое" }
+            Text(date.split(separator: "-").reversed().joined(separator: ".")).font(.headline)
+            ForEach(sources.keys.sorted(), id: \.self) { source in
+                Text(source).font(.subheadline.bold()).foregroundStyle(Theme.accentBright)
+                trackRows(sources[source] ?? [])
+            }
+        }
     }
 
     @ViewBuilder private func connection(_ data: MusicServiceState) -> some View {
@@ -182,7 +264,7 @@ struct MusicServicesView: View {
             Toggle("Обновлять список ежедневно", isOn: Binding(get: { data.daily }, set: { enabled in
                 Task { await run("daily", enabled: enabled) }
             })).tint(Theme.accent)
-            Text("Список обновится на сервере. Импорт файлов и лайки запускаются вручную.")
+            Text("Автоматический импорт настраивается в «Утренних загрузках».")
                 .font(.caption).foregroundStyle(Theme.muted)
             Divider()
             Button { Task { await run("sync") } } label: {
@@ -191,10 +273,6 @@ struct MusicServicesView: View {
             if let updated = data.updated {
                 Text("Последняя сверка · " + serviceDate(updated)).font(.caption).foregroundStyle(Theme.muted)
             }
-            Menu {
-                Button("Сменить аккаунт") { replacing = true; message = nil }
-                Button("Отключить", role: .destructive) { disconnect = true }
-            } label: { Label("Управление аккаунтом", systemImage: "person.crop.circle") }
         }.padding(16).collectionPanel()
         if missing.contains(where: { !$0.pending && $0.importedAt == nil && !$0.artist.isEmpty }) {
             if data.hasSource == true {
@@ -219,14 +297,17 @@ struct MusicServicesView: View {
                       systemImage: "heart.fill").frame(maxWidth: .infinity)
             }.buttonStyle(.bordered).disabled(newCount == 0)
         }
-        vk
         Picker("Треки", selection: $filter) {
             ForEach(ServiceFilter.allCases, id: \.self) { Text($0.rawValue).tag($0) }
         }.pickerStyle(.segmented)
-        let rows = filter == .all ? data.tracks : (filter == .missing ? missing : data.history)
+        let rows = filter == .all ? data.tracks : missing
         if rows.isEmpty {
             Text(filter.empty).font(.subheadline).foregroundStyle(Theme.muted)
         }
+        trackRows(rows)
+    }
+
+    private func trackRows(_ rows: [MusicServiceTrack]) -> some View {
         ForEach(rows) { track in
             HStack(spacing: 12) {
                 if let id = track.trackId {
@@ -303,7 +384,7 @@ struct MusicServicesView: View {
                 let pending = result.tracks.filter(\.pending).count
                 message = pending > 0 ? "В очереди · \(pending). Обнови статус после обработки." : "Новых совпадений в папке нет."
             }
-            if result.linked { await app.refreshFavorites() }
+            if result.linked && page == .likes { await app.refreshFavorites() }
         } catch is CancellationError {
         } catch {
             guard !Task.isCancelled, session == app.sessionGeneration else { return }
@@ -314,12 +395,11 @@ struct MusicServicesView: View {
 }
 
 private enum ServiceFilter: String, CaseIterable {
-    case all = "Все", missing = "Не найдены", history = "Загружено"
+    case all = "Все", missing = "Не найдены"
     var empty: String {
         switch self {
         case .all: "В Яндекс Музыке пока нет любимых треков."
         case .missing: "Все треки есть в Musik."
-        case .history: "С этого аккаунта ещё ничего не загружали."
         }
     }
 }

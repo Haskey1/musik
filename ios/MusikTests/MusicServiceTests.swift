@@ -2,6 +2,17 @@ import XCTest
 @testable import Musik
 
 final class MusicServiceTests: XCTestCase {
+    func testMorningPlanPreservesSourceIDsAndWeekdays() throws {
+        let payload = """
+        {"enabled":true,"days":[1,2,3,4,5],"time":"07:05","limits":{"wave":20,"8":10}}
+        """
+        let plan = try JSONDecoder().decode(MorningPlan.self, from: Data(payload.utf8))
+        XCTAssertEqual(plan.summary, "По будням · 07:05")
+        XCTAssertEqual(plan.total, 30)
+        let encoded = try JSONSerialization.data(withJSONObject: plan.payload)
+        XCTAssertEqual(try JSONDecoder().decode(MorningPlan.self, from: encoded), plan)
+    }
+
     func testLibrarySeparatesMissingTracksFromHistoryAndCountsDistinctFavorites() throws {
         let payload = """
         {

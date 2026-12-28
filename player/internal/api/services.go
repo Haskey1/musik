@@ -22,10 +22,11 @@ func (s *Server) handleServiceProfile(w http.ResponseWriter, r *http.Request) {
 }
 
 type serviceRequest struct {
-	Action   string `json:"action"`
-	Token    string `json:"token,omitempty"`
-	Revision string `json:"revision,omitempty"`
-	Enabled  *bool  `json:"enabled,omitempty"`
+	Action   string          `json:"action"`
+	Token    string          `json:"token,omitempty"`
+	Revision string          `json:"revision,omitempty"`
+	Enabled  *bool           `json:"enabled,omitempty"`
+	Morning  json.RawMessage `json:"morning,omitempty"`
 }
 
 var servicesClient = &http.Client{
@@ -50,7 +51,7 @@ func (s *Server) handleYandexService(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		switch input.Action {
-		case "connect", "disconnect", "sync", "daily", "import", "favorites":
+		case "connect", "disconnect", "sync", "daily", "import", "favorites", "morning", "playlists":
 		default:
 			writeErr(w, 400, "bad_action", "Неизвестное действие")
 			return

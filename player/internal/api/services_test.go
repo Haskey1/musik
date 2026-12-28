@@ -45,6 +45,9 @@ func TestMusicServicesProfileBoundary(t *testing.T) {
 	servicesClient = &http.Client{Transport: serviceTransport(func(r *http.Request) (*http.Response, error) {
 		calls++
 		b, _ := io.ReadAll(r.Body)
+		if strings.Contains(string(b), `"action":"morning"`) && !strings.Contains(string(b), `"wave":20`) {
+			t.Fatal("missing morning limits")
+		}
 		if r.Header.Get("Authorization") != "Bearer "+key || r.Header.Get("X-Musik-Profile") != "owner" || strings.Contains(string(b), "other") {
 			t.Fatal("untrusted identity")
 		}
@@ -56,6 +59,9 @@ func TestMusicServicesProfileBoundary(t *testing.T) {
 	}{
 		{`{"action":"sync","revision":"r","profile_id":"other"}`, 200},
 		{`{"action":"scheduled","revision":"r"}`, 400},
+		{`{"action":"run_morning","revision":"r"}`, 400},
+		{`{"action":"morning","revision":"r","morning":{"enabled":true,"days":[1],"time":"07:00","limits":{"wave":20}}}`, 200},
+		{`{"action":"playlists","revision":"r"}`, 200},
 		{`{"action":"disconnect"}`, 400},
 		{`{"action":"sync","revision":"r","token":"unexpected"}`, 400},
 	} {
@@ -68,7 +74,7 @@ func TestMusicServicesProfileBoundary(t *testing.T) {
 	t.Setenv("MUSIK_SERVICES_KEY", "")
 	w = httptest.NewRecorder()
 	s.handleYandexService(w, request(`{}`))
-	if w.Code != 503 || calls != 1 {
+	if w.Code != 503 || calls != 3 {
 		t.Fatal(w.Code, calls)
 	}
 }

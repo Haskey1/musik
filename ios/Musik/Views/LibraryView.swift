@@ -242,7 +242,9 @@ struct LibraryView: View {
         let favTracks = CatalogFilter(query, mode: .phrase).tracks((favorites.tracks ?? []).map(\.asTrack))
         if query.isEmpty {
             Section {
-                NavigationLink(value: Route.profile(.services)) {
+                NavigationLink {
+                    MusicServicesView(page: .likes)
+                } label: {
                     Label("Яндекс Музыка", systemImage: "heart.circle")
                         .foregroundStyle(Theme.accentBright)
                 }
