@@ -147,12 +147,11 @@ struct MusicServicesView: View {
     }
 
     private var vk: some View {
-        HStack {
-            Label("VK Музыка", systemImage: "music.note.list").font(.headline)
-            Spacer()
-            Text("Скоро").font(.caption.weight(.medium))
-        }
-        .foregroundStyle(Theme.muted).padding(16)
+        NavigationLink {
+            VKLoginView()
+        } label: {
+            row("VK Музыка", "music.note.list", "Войти через VK ID")
+        }.buttonStyle(.plain)
     }
 
     private var serviceStatus: String {
