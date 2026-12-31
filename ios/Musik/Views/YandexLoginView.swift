@@ -1,67 +1,193 @@
 import SwiftUI
+import UIKit
 import WebKit
 
-enum YandexOAuth {
-    private static let clientID = "23cabbbdc6cd418abb4b39c32c41195d"
-    private static let callbackHosts = Set(["oauth.yandex.ru", "oauth.yandex.com"])
-    private static let callbackPaths = Set(["/authorize", "/verification_code"])
+enum YandexAuth {
+    private static let appID = "ru.yandex.music"
+    private static let authVersion = "7.33.2(733022870)"
+    private static let authUserAgent = "com.yandex.mobile.auth.sdk/7.33.2.733022870"
+    private static let musicClient = "YandexMusicAndroid/24023131"
+    private static let xTokenClientID = "c0ebe342af7d48fbbbfcf2d2eedb8f9e"
+    private static let xTokenClientSecret = "ad0a908f0aa341a182a37ecd75bc319e"
+    private static let musicClientID = "23cabbbdc6cd418abb4b39c32c41195d"
+    private static let musicClientSecret = "53bc75238f0c4d08a118e51fe9203300"
+    private static var appVersion: String {
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0"
+    }
 
-    static func authorizationURL(state: String) -> URL {
-        var components = URLComponents(string: "https://oauth.yandex.com/authorize")!
+    static func authorizationRequest(deviceID: String, model: String) -> URLRequest {
+        var components = URLComponents(string: "https://passport.yandex.ru/am")!
         components.queryItems = [
-            URLQueryItem(name: "response_type", value: "token"),
-            URLQueryItem(name: "client_id", value: clientID),
-            URLQueryItem(name: "state", value: state)
+            URLQueryItem(name: "lang", value: "ru"),
+            URLQueryItem(name: "app_id", value: appID),
+            URLQueryItem(name: "app_platform", value: "ios"),
+            URLQueryItem(name: "manufacturer", value: "Apple"),
+            URLQueryItem(name: "model", value: model),
+            URLQueryItem(name: "am_version_name", value: authVersion),
+            URLQueryItem(name: "app_version_name", value: appVersion),
+            URLQueryItem(name: "device_id", value: deviceID),
+            URLQueryItem(name: "theme", value: "dark"),
+            URLQueryItem(name: "source", value: "null"),
+            URLQueryItem(name: "device_name", value: model),
+            URLQueryItem(name: "uuid", value: deviceID),
+            URLQueryItem(name: "nosocial", value: "false"),
+            URLQueryItem(name: "auth_type", value: "yandex,lite,social,pdd,children"),
+            URLQueryItem(name: "reg_type", value: "neophonish"),
+            URLQueryItem(name: "noreturn", value: "0"),
+            URLQueryItem(name: "enable_2fa", value: "false"),
+            URLQueryItem(name: "mode", value: "welcome")
         ]
-        return components.url!
+        var request = URLRequest(url: components.url!)
+        request.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1", forHTTPHeaderField: "User-Agent")
+        request.setValue(appID, forHTTPHeaderField: "X-Requested-With")
+        return request
     }
 
-    static func isCallback(_ url: URL) -> Bool {
+    static func trackID(from url: URL) -> String? {
         guard url.scheme?.lowercased() == "https",
-              callbackHosts.contains(url.host?.lowercased() ?? ""),
+              url.host?.lowercased() == "passport.yandex.ru",
               url.user == nil, url.password == nil, (url.port ?? 443) == 443,
-              callbackPaths.contains(url.path),
-              let fragment = URLComponents(url: url, resolvingAgainstBaseURL: false)?.percentEncodedFragment,
-              !fragment.isEmpty else { return false }
-        return true
+              url.path == "/am/finish",
+              let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems,
+              items.filter({ $0.name == "status" }).map(\.value) == ["ok"] else { return nil }
+        let values = items.filter { $0.name == "track_id" || $0.name == "trackId" }.compactMap(\.value)
+        guard values.count == 1, (1...256).contains(values[0].count) else { return nil }
+        let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-_."))
+        guard values[0].unicodeScalars.allSatisfy(allowed.contains) else { return nil }
+        return values[0]
     }
 
-    static func token(from url: URL, expectedState: String) -> String? {
-        guard isCallback(url) else { return nil }
-        let values = fragmentValues(url)
-        guard values["state"] == [expectedState],
-              let tokens = values["access_token"], tokens.count == 1 else { return nil }
-        let token = tokens[0]
+    static func xTokenRequest(deviceID: String, model: String, trackID: String, cookieHeader: String) -> URLRequest {
+        var components = URLComponents(string: "https://mobileproxy.passport.yandex.net/1/bundle/oauth/token_by_sessionid")!
+        components.queryItems = deviceQuery(deviceID: deviceID, model: model, includeModel: true)
+        var request = mobileRequest(components: components, body: [
+            URLQueryItem(name: "client_id", value: xTokenClientID),
+            URLQueryItem(name: "client_secret", value: xTokenClientSecret),
+            URLQueryItem(name: "track_id", value: trackID)
+        ])
+        request.setValue("passport.yandex.ru", forHTTPHeaderField: "Ya-Client-Host")
+        request.setValue(cookieHeader, forHTTPHeaderField: "Ya-Client-Cookie")
+        return request
+    }
+
+    static func musicTokenRequest(deviceID: String, model: String, xToken: String) -> URLRequest {
+        var components = URLComponents(string: "https://mobileproxy.passport.yandex.net/1/token")!
+        components.queryItems = deviceQuery(deviceID: deviceID, model: model, includeModel: false)
+        return mobileRequest(components: components, body: [
+            URLQueryItem(name: "access_token", value: xToken),
+            URLQueryItem(name: "client_id", value: musicClientID),
+            URLQueryItem(name: "client_secret", value: musicClientSecret),
+            URLQueryItem(name: "grant_type", value: "x-token"),
+            URLQueryItem(name: "payment_auth_retpath", value: "https://passport.yandex.ru/closewebview")
+        ])
+    }
+
+    static func cookieHeader(from cookies: [HTTPCookie]) -> String {
+        let accepted = cookies.filter { cookie in
+            let domain = cookie.domain.lowercased()
+            return (domain == "yandex.ru" || domain.hasSuffix(".yandex.ru")) &&
+                validCookieName(cookie.name) && validCookieValue(cookie.value)
+        }
+        return accepted.sorted {
+            if $0.domain != $1.domain { return $0.domain < $1.domain }
+            if $0.path != $1.path { return $0.path < $1.path }
+            return $0.name < $1.name
+        }.map { "\($0.name)=\($0.value)" }.joined(separator: "; ")
+    }
+
+    static func accessToken(from data: Data) -> String? {
+        guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let token = object["access_token"] as? String,
+              (16...2048).contains(token.count) else { return nil }
         let allowed = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._~-")
-        guard (16...2048).contains(token.count), !token.isEmpty,
-              token.unicodeScalars.allSatisfy(allowed.contains) else { return nil }
+        guard token.unicodeScalars.allSatisfy(allowed.contains) else { return nil }
         return token
     }
 
-    private static func fragmentValues(_ url: URL) -> [String: [String]] {
-        guard let fragment = URLComponents(url: url, resolvingAgainstBaseURL: false)?.percentEncodedFragment else { return [:] }
-        var result: [String: [String]] = [:]
-        for pair in fragment.split(separator: "&", omittingEmptySubsequences: true) {
-            let parts = pair.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
-            guard let name = String(parts[0]).removingPercentEncoding else { continue }
-            let value = parts.count == 2 ? String(parts[1]).removingPercentEncoding ?? "" : ""
-            result[name, default: []].append(value)
-        }
-        return result
+    static func requestToken(_ request: URLRequest, session: URLSession) async throws -> String {
+        let (data, response) = try await session.data(for: request)
+        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
+              let token = accessToken(from: data) else { throw YandexAuthError.invalidResponse }
+        return token
+    }
+
+    static func makeSession() -> URLSession {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.httpShouldHandleCookies = false
+        configuration.httpCookieAcceptPolicy = .never
+        configuration.httpCookieStorage = nil
+        configuration.urlCache = nil
+        configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
+        configuration.timeoutIntervalForRequest = 30
+        return URLSession(configuration: configuration, delegate: YandexAuthRedirectPolicy(), delegateQueue: nil)
+    }
+
+    private static func deviceQuery(deviceID: String, model: String, includeModel: Bool) -> [URLQueryItem] {
+        var items = [
+            URLQueryItem(name: "manufacturer", value: "Apple"),
+            URLQueryItem(name: "app_platform", value: "iPhone"),
+            URLQueryItem(name: "am_version_name", value: authVersion),
+            URLQueryItem(name: "app_id", value: appID),
+            URLQueryItem(name: "app_version_name", value: appVersion),
+            URLQueryItem(name: "am_app", value: "\(appID)+\(appVersion)"),
+            URLQueryItem(name: "deviceid", value: deviceID),
+            URLQueryItem(name: "device_id", value: deviceID)
+        ]
+        if includeModel { items.insert(URLQueryItem(name: "model", value: model), at: 1) }
+        return items
+    }
+
+    private static func mobileRequest(components: URLComponents, body: [URLQueryItem]) -> URLRequest {
+        var request = URLRequest(url: components.url!)
+        request.httpMethod = "POST"
+        request.httpShouldHandleCookies = false
+        request.setValue(authUserAgent, forHTTPHeaderField: "User-Agent")
+        request.setValue(musicClient, forHTTPHeaderField: "X-Yandex-Music-Client")
+        request.setValue("application/x-www-form-urlencoded; charset=utf-8", forHTTPHeaderField: "Content-Type")
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        var form = URLComponents()
+        form.queryItems = body
+        request.httpBody = Data((form.percentEncodedQuery ?? "").utf8)
+        return request
+    }
+
+    private static func validCookieName(_ value: String) -> Bool {
+        validCookieValue(value) && !value.contains("=")
+    }
+
+    private static func validCookieValue(_ value: String) -> Bool {
+        !value.isEmpty && !value.contains(";") && !value.contains("\r") && !value.contains("\n")
+    }
+}
+
+private enum YandexAuthError: Error {
+    case invalidResponse
+}
+
+private final class YandexAuthRedirectPolicy: NSObject, URLSessionTaskDelegate {
+    func urlSession(_ session: URLSession, task: URLSessionTask,
+                    willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest,
+                    completionHandler: @escaping (URLRequest?) -> Void) {
+        completionHandler(nil)
     }
 }
 
 @MainActor
 private final class YandexLoginModel: NSObject, ObservableObject, WKNavigationDelegate {
     @Published private(set) var isLoading = true
+    @Published private(set) var isExchanging = false
     @Published private(set) var canGoBack = false
     @Published private(set) var canGoForward = false
     @Published private(set) var issue: String?
     @Published private(set) var token: String?
 
     let webView: WKWebView
-    private var expectedState = UUID().uuidString
+    private var deviceID = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
+    private var attempt = 0
     private var finished = false
+    private var exchangeTask: Task<Void, Never>?
+    private var session = YandexAuth.makeSession()
 
     override init() {
         let configuration = WKWebViewConfiguration()
@@ -74,28 +200,39 @@ private final class YandexLoginModel: NSObject, ObservableObject, WKNavigationDe
     }
 
     func reload() {
-        expectedState = UUID().uuidString
+        attempt += 1
+        exchangeTask?.cancel()
+        exchangeTask = nil
+        deviceID = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
         finished = false
         issue = nil
         token = nil
+        isExchanging = false
         isLoading = true
-        webView.load(URLRequest(url: YandexOAuth.authorizationURL(state: expectedState)))
+        webView.stopLoading()
+        webView.load(YandexAuth.authorizationRequest(deviceID: deviceID, model: UIDevice.current.model))
     }
 
     func cancel() {
+        attempt += 1
         finished = true
+        exchangeTask?.cancel()
+        exchangeTask = nil
         isLoading = false
         webView.stopLoading()
         webView.navigationDelegate = nil
+        session.invalidateAndCancel()
     }
 
     func goBack() {
+        guard !isExchanging else { return }
         finished = false
         issue = nil
         webView.goBack()
     }
 
     func goForward() {
+        guard !isExchanging else { return }
         finished = false
         issue = nil
         webView.goForward()
@@ -106,15 +243,57 @@ private final class YandexLoginModel: NSObject, ObservableObject, WKNavigationDe
         canGoForward = webView.canGoForward
     }
 
-    private func complete(_ url: URL) {
-        guard !finished, YandexOAuth.isCallback(url) else { return }
+    private func complete(_ trackID: String) {
+        guard !finished else { return }
         finished = true
-        isLoading = false
-        if let token = YandexOAuth.token(from: url, expectedState: expectedState) {
-            self.token = token
-        } else {
-            issue = "Яндекс ID не подтвердил вход. Закрой окно или попробуй ещё раз."
+        isLoading = true
+        isExchanging = true
+        issue = nil
+        webView.stopLoading()
+        let currentAttempt = attempt
+        webView.configuration.websiteDataStore.httpCookieStore.getAllCookies { [weak self] cookies in
+            Task { @MainActor [weak self] in
+                guard let self, self.attempt == currentAttempt, self.finished else { return }
+                self.exchange(trackID: trackID, cookies: cookies, attempt: currentAttempt)
+            }
         }
+    }
+
+    private func exchange(trackID: String, cookies: [HTTPCookie], attempt: Int) {
+        let cookieHeader = YandexAuth.cookieHeader(from: cookies)
+        guard !cookieHeader.isEmpty else {
+            exchangeFailed(attempt: attempt)
+            return
+        }
+        let session = session
+        let deviceID = deviceID
+        let model = UIDevice.current.model
+        exchangeTask = Task { [weak self] in
+            do {
+                let xToken = try await YandexAuth.requestToken(
+                    YandexAuth.xTokenRequest(deviceID: deviceID, model: model, trackID: trackID, cookieHeader: cookieHeader),
+                    session: session
+                )
+                let musicToken = try await YandexAuth.requestToken(
+                    YandexAuth.musicTokenRequest(deviceID: deviceID, model: model, xToken: xToken),
+                    session: session
+                )
+                guard !Task.isCancelled, let self, self.attempt == attempt else { return }
+                self.isLoading = false
+                self.token = musicToken
+            } catch {
+                guard !Task.isCancelled, let self else { return }
+                self.exchangeFailed(attempt: attempt)
+            }
+        }
+    }
+
+    private func exchangeFailed(attempt: Int) {
+        guard self.attempt == attempt else { return }
+        isLoading = false
+        isExchanging = false
+        issue = "Яндекс ID не подтвердил вход. Проверь сеть и попробуй ещё раз."
+        updateNavigation()
     }
 
     private func failed(_ error: Error) {
@@ -126,32 +305,35 @@ private final class YandexLoginModel: NSObject, ObservableObject, WKNavigationDe
 
     func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction,
                  decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
-        guard let url = navigationAction.request.url else {
-            decisionHandler(.cancel)
-            return
-        }
-        if YandexOAuth.isCallback(url) {
-            decisionHandler(.cancel)
-            complete(url)
-            updateNavigation()
-            return
-        }
-        guard ["http", "https"].contains(url.scheme?.lowercased() ?? "") else {
+        guard let scheme = navigationAction.request.url?.scheme?.lowercased(),
+              ["http", "https"].contains(scheme) else {
             decisionHandler(.cancel)
             return
         }
         decisionHandler(.allow)
     }
 
+    func webView(_ webView: WKWebView, decidePolicyFor navigationResponse: WKNavigationResponse,
+                 decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void) {
+        if let url = navigationResponse.response.url, let trackID = YandexAuth.trackID(from: url) {
+            complete(trackID)
+        }
+        decisionHandler(.allow)
+    }
+
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+        guard !finished else { return }
         isLoading = true
         issue = nil
         updateNavigation()
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-        isLoading = false
-        if let url = webView.url { complete(url) }
+        if let url = webView.url, let trackID = YandexAuth.trackID(from: url) {
+            complete(trackID)
+        } else if !finished {
+            isLoading = false
+        }
         updateNavigation()
     }
 
@@ -196,7 +378,7 @@ struct YandexLoginView: View {
             ZStack {
                 YandexWebView(webView: model.webView)
                 if model.isLoading && model.issue == nil {
-                    ProgressView("Открываем Яндекс ID…")
+                    ProgressView(model.isExchanging ? "Завершаем вход…" : "Открываем Яндекс ID…")
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .background(Color(uiColor: .systemBackground))
                 }
@@ -221,10 +403,10 @@ struct YandexLoginView: View {
                 ToolbarItemGroup(placement: .bottomBar) {
                     Button { model.goBack() } label: {
                         Label("Назад", systemImage: "chevron.left")
-                    }.labelStyle(.iconOnly).disabled(!model.canGoBack)
+                    }.labelStyle(.iconOnly).disabled(!model.canGoBack || model.isExchanging)
                     Button { model.goForward() } label: {
                         Label("Вперёд", systemImage: "chevron.right")
-                    }.labelStyle(.iconOnly).disabled(!model.canGoForward)
+                    }.labelStyle(.iconOnly).disabled(!model.canGoForward || model.isExchanging)
                     Spacer()
                     Button { model.reload() } label: {
                         Label("Обновить", systemImage: "arrow.clockwise")
