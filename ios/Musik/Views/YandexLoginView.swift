@@ -3,10 +3,11 @@ import WebKit
 
 enum YandexOAuth {
     private static let clientID = "23cabbbdc6cd418abb4b39c32c41195d"
+    private static let callbackHosts = Set(["oauth.yandex.ru", "oauth.yandex.com"])
     private static let callbackPaths = Set(["/authorize", "/verification_code"])
 
     static func authorizationURL(state: String) -> URL {
-        var components = URLComponents(string: "https://oauth.yandex.ru/authorize")!
+        var components = URLComponents(string: "https://oauth.yandex.com/authorize")!
         components.queryItems = [
             URLQueryItem(name: "response_type", value: "token"),
             URLQueryItem(name: "client_id", value: clientID),
@@ -17,7 +18,7 @@ enum YandexOAuth {
 
     static func isCallback(_ url: URL) -> Bool {
         guard url.scheme?.lowercased() == "https",
-              url.host?.lowercased() == "oauth.yandex.ru",
+              callbackHosts.contains(url.host?.lowercased() ?? ""),
               url.user == nil, url.password == nil, (url.port ?? 443) == 443,
               callbackPaths.contains(url.path),
               let fragment = URLComponents(url: url, resolvingAgainstBaseURL: false)?.percentEncodedFragment,

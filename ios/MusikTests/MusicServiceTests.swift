@@ -70,7 +70,7 @@ final class MusicServiceTests: XCTestCase {
         let components = URLComponents(url: url, resolvingAgainstBaseURL: false)
         let items = components?.queryItems ?? []
         XCTAssertEqual(url.scheme, "https")
-        XCTAssertEqual(url.host, "oauth.yandex.ru")
+        XCTAssertEqual(url.host, "oauth.yandex.com")
         XCTAssertEqual(url.path, "/authorize")
         XCTAssertEqual(items.filter { $0.name == "response_type" }.map(\.value), ["token"])
         XCTAssertEqual(items.filter { $0.name == "state" }.map(\.value), ["expected-state"])
@@ -85,6 +85,13 @@ final class MusicServiceTests: XCTestCase {
         XCTAssertNil(YandexOAuth.token(from: url, expectedState: "another-state"))
     }
 
+    func testYandexCallbackSupportsCurrentOAuthHost() throws {
+        let token = "test_token_1234567890"
+        let url = URL(string: "https://oauth.yandex.com/verification_code#access_token=\(token)&expires_in=31536000&state=expected-state")!
+        XCTAssertTrue(YandexOAuth.isCallback(url))
+        XCTAssertEqual(YandexOAuth.token(from: url, expectedState: "expected-state"), token)
+    }
+
     func testYandexCallbackSupportsDirectAuthorizationResponse() throws {
         let url = URL(string: "https://oauth.yandex.ru/authorize#access_token=test_token_1234567890&state=expected-state")!
         XCTAssertEqual(YandexOAuth.token(from: url, expectedState: "expected-state"), "test_token_1234567890")
@@ -94,6 +101,7 @@ final class MusicServiceTests: XCTestCase {
         let urls = [
             "http://oauth.yandex.ru/verification_code#access_token=test_token_1234567890&state=expected-state",
             "https://example.com/verification_code#access_token=test_token_1234567890&state=expected-state",
+            "https://oauth.yandex.com.evil.example/verification_code#access_token=test_token_1234567890&state=expected-state",
             "https://user@oauth.yandex.ru/verification_code#access_token=test_token_1234567890&state=expected-state",
             "https://oauth.yandex.ru:444/verification_code#access_token=test_token_1234567890&state=expected-state",
             "https://oauth.yandex.ru/token#access_token=test_token_1234567890&state=expected-state",
