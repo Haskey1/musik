@@ -151,7 +151,7 @@ final class MusicServiceTests: XCTestCase {
     func testYandexTokenSessionDoesNotPersistCookiesOrCache() {
         let session = YandexAuth.makeSession()
         defer { session.finishTasksAndInvalidate() }
-        XCTAssertFalse(session.configuration.httpShouldHandleCookies)
+        XCTAssertFalse(session.configuration.httpShouldSetCookies)
         XCTAssertEqual(session.configuration.httpCookieAcceptPolicy, .never)
         XCTAssertNil(session.configuration.httpCookieStorage)
         XCTAssertNil(session.configuration.urlCache)
