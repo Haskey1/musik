@@ -51,7 +51,7 @@ func (s *Server) handleYandexService(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		switch input.Action {
-		case "connect", "disconnect", "sync", "daily", "import", "favorites", "morning", "playlists":
+		case "connect", "disconnect", "sync", "daily", "import", "download", "favorites", "morning", "playlists":
 		default:
 			writeErr(w, 400, "bad_action", "Неизвестное действие")
 			return

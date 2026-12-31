@@ -39,12 +39,17 @@
           "limits"
         ],
         "properties": {
+          "version": {
+            "type": "string",
+            "description": "Echo on save to detect changes from another client."
+          },
           "enabled": {
             "type": "boolean"
           },
           "time": {
             "type": "string",
-            "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$"
+            "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$",
+            "description": "Shared server time. Values sent by legacy clients cannot override it."
           },
           "days": {
             "type": "array",
@@ -58,7 +63,7 @@
           "limits": {
             "type": "object",
             "maxProperties": 20,
-            "description": "Per-source limits for wave, premiere, likes and the user's numeric playlist IDs",
+            "description": "Per-source limits for wave, premiere and the user's numeric playlist IDs",
             "additionalProperties": {
               "type": "integer",
               "minimum": 1,
@@ -103,6 +108,30 @@
           },
           "source": {
             "type": "string"
+          },
+          "download_state": {
+            "type": "string",
+            "nullable": true,
+            "enum": [
+              "queued",
+              "downloading",
+              "retry_wait",
+              "downloaded",
+              "failed",
+              "in_library",
+              null
+            ],
+            "description": "State of the persistent music-slskd job for this Yandex-like track."
+          },
+          "download_error": {
+            "type": "string",
+            "nullable": true,
+            "description": "Machine-readable failure such as no_match or soulseek_transfer."
+          },
+          "download_attempts": {
+            "type": "integer",
+            "nullable": true,
+            "minimum": 0
           }
         }
       },
@@ -122,6 +151,10 @@
           "morning": {
             "$ref": "#/components/schemas/MorningPlan"
           },
+          "morning_configured": {
+            "type": "boolean",
+            "description": "A personal Discovery queue policy has been saved."
+          },
           "playlists": {
             "type": "object",
             "additionalProperties": {
@@ -135,6 +168,13 @@
             "type": "string",
             "format": "date",
             "nullable": true
+          },
+          "source_counts": {
+            "type": "object",
+            "description": "Missing recordings selected directly from each source after deduplication and its configured quota.",
+            "additionalProperties": {
+              "type": "integer"
+            }
           },
           "last_queued": {
             "type": "integer",
@@ -171,6 +211,11 @@
           "added": {
             "type": "integer",
             "nullable": true
+          },
+          "queued": {
+            "type": "integer",
+            "nullable": true,
+            "description": "Number of new or restarted download jobs after action=download."
           },
           "tracks": {
             "type": "array",
@@ -805,7 +850,7 @@
     },
     "/api/services/yandex": {
       "get": {
-        "summary": "Read Yandex likes, local matches and owned imports",
+        "summary": "Read Yandex likes, local matches, downloads and owned imports",
         "responses": {
           "200": {
             "description": "Profile service state",
@@ -829,7 +874,7 @@
         }
       },
       "post": {
-        "summary": "Manage Yandex binding, favorites and owned files",
+        "summary": "Manage Yandex binding, downloads, favorites and owned files",
         "requestBody": {
           "required": true,
           "content": {
@@ -849,6 +894,7 @@
                       "sync",
                       "daily",
                       "import",
+                      "download",
                       "favorites",
                       "morning",
                       "playlists"

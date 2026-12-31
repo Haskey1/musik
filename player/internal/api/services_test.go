@@ -62,6 +62,7 @@ func TestMusicServicesProfileBoundary(t *testing.T) {
 		{`{"action":"run_morning","revision":"r"}`, 400},
 		{`{"action":"morning","revision":"r","morning":{"enabled":true,"days":[1],"time":"07:00","limits":{"wave":20}}}`, 200},
 		{`{"action":"playlists","revision":"r"}`, 200},
+		{`{"action":"download","revision":"r"}`, 200},
 		{`{"action":"disconnect"}`, 400},
 		{`{"action":"sync","revision":"r","token":"unexpected"}`, 400},
 	} {
@@ -74,7 +75,7 @@ func TestMusicServicesProfileBoundary(t *testing.T) {
 	t.Setenv("MUSIK_SERVICES_KEY", "")
 	w = httptest.NewRecorder()
 	s.handleYandexService(w, request(`{}`))
-	if w.Code != 503 || calls != 3 {
+	if w.Code != 503 || calls != 4 {
 		t.Fatal(w.Code, calls)
 	}
 }

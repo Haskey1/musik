@@ -2,7 +2,8 @@ import SwiftUI
 
 struct MorningPlan: Decodable, Equatable {
     var enabled: Bool
-    var time: String
+    let time: String
+    let version: String?
     var days: [Int]
     var limits: [String: Int]
 
@@ -14,7 +15,11 @@ struct MorningPlan: Decodable, Equatable {
     }
     var summary: String { enabled ? "\(dayLabel) · \(time)" : "Выключено" }
     var total: Int { limits.values.reduce(0, +) }
-    var payload: [String: Any] { ["enabled": enabled, "time": time, "days": days, "limits": limits] }
+    var payload: [String: Any] {
+        var values: [String: Any] = ["enabled": enabled, "time": time, "days": days, "limits": limits]
+        if let version { values["version"] = version }
+        return values
+    }
 }
 
 @MainActor
@@ -37,32 +42,36 @@ struct MorningSettingsView: View {
     }
 
     private var labels: [String: String] {
-        names.merging(["wave": "Моя волна", "premiere": "Премьера", "likes": "Любимое"]) { _, name in name }
+        names.merging(["wave": "Моя волна", "premiere": "Премьера"]) { _, name in name }
     }
 
     private var playlists: [String] {
-        ["premiere", "likes"] + names.keys.sorted { (names[$0] ?? "") < (names[$1] ?? "") }
+        names.keys.sorted { (names[$0] ?? "") < (names[$1] ?? "") }
     }
 
     var body: some View {
         List {
             Section {
-                Toggle("Загружать на сервер", isOn: $plan.enabled)
+                Toggle("Утренние загрузки", isOn: $plan.enabled)
+                HStack {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(plan.time).font(.largeTitle.bold()).monospacedDigit()
+                        Text("Общее время · " + (data.timezone ?? "UTC"))
+                            .font(.footnote).foregroundStyle(Theme.muted)
+                    }
+                    Spacer()
+                    Image(systemName: "sunrise.fill").font(.title).foregroundStyle(Theme.accentBright)
+                }
                 if plan.enabled {
                     NavigationLink { schedule } label: {
-                        HStack {
-                            VStack(alignment: .leading) {
-                                Text(plan.time).font(.largeTitle.bold()).monospacedDigit()
-                                Text(plan.dayLabel).font(.subheadline).foregroundStyle(Theme.muted)
-                            }
-                            Spacer()
-                            Image(systemName: "sunrise.fill").font(.title).foregroundStyle(Theme.accentBright)
-                        }
+                        LabeledContent("Дни недели", value: plan.dayLabel)
                     }
                 }
             } footer: {
-                if data.hasSource != true {
-                    Text("Для импорта подключите папку с аудиофайлами на сервере. Расписание можно сохранить заранее.")
+                if data.morningConfigured == false {
+                    Text("Сейчас действует стандартная очередь Discovery. Сохрани настройки, чтобы применить выбор в Musik и Telegram.")
+                } else {
+                    Text("Общие настройки с ботом Telegram · /morning. Изменения применятся при следующей сверке Discovery.")
                 }
             }.collectionRow()
             if plan.enabled {
@@ -71,6 +80,11 @@ struct MorningSettingsView: View {
                         List { source("wave") }.collectionScreen("Моя волна")
                     } label: {
                         summary("Моя волна", "radio", plan.limits["wave"].map { "До \($0) за утро" } ?? "Выключено")
+                    }
+                    NavigationLink {
+                        List { source("premiere") }.collectionScreen("Премьера")
+                    } label: {
+                        summary("Премьера", "sparkles", plan.limits["premiere"].map { "До \($0) за утро" } ?? "Выключено")
                     }
                     NavigationLink { playlistPicker } label: {
                         let selected = playlists.filter { plan.limits[$0] != nil }
@@ -82,7 +96,7 @@ struct MorningSettingsView: View {
                     NavigationLink {
                         List {
                             Section(plan.summary) {
-                                ForEach((["wave"] + playlists).filter { plan.limits[$0] != nil }, id: \.self) { id in
+                                ForEach((["wave", "premiere"] + playlists).filter { plan.limits[$0] != nil }, id: \.self) { id in
                                     LabeledContent(labels[id] ?? id, value: String(plan.limits[id] ?? 0))
                                 }
                             }.collectionRow()
@@ -92,14 +106,19 @@ struct MorningSettingsView: View {
                     }.disabled(plan.total == 0)
                 } footer: {
                     Text(plan.total == 0 ? "Включи хотя бы один источник." :
-                         "Musik ищет записи в подключённой папке и пропускает повторы и треки из библиотеки.")
+                         "Каждый список сверяется отдельно. Повторы и треки из библиотеки пропускаются. В загрузчик попадут совпадения с Discovery.")
                 }.collectionRow()
             }
             if let date = data.morningDay, let count = data.lastQueued {
-                Section("Последний запуск") {
-                    Text("\(date) · Отправлено на импорт · \(count)").font(.footnote)
+                Section("Последняя сверка Discovery") {
+                    if let counts = data.sourceCounts, !counts.isEmpty {
+                        ForEach(counts.keys.sorted(), id: \.self) { key in
+                            LabeledContent(labels[key] ?? key, value: String(counts[key] ?? 0))
+                        }
+                    }
+                    Text("\(date) · В общей очереди · \(count)").font(.footnote)
                     if let failed = data.failedSources, !failed.isEmpty {
-                        Text("Ошибки при загрузке · " + failed.map { labels[$0] ?? $0 }.joined(separator: ", "))
+                        Text("Не удалось сверить · " + failed.map { labels[$0] ?? $0 }.joined(separator: ", "))
                             .font(.footnote).foregroundStyle(Theme.accentBright)
                     }
                 }.collectionRow()
@@ -111,7 +130,7 @@ struct MorningSettingsView: View {
         .toolbar {
             ToolbarItem(placement: .confirmationAction) {
                 Button("Сохранить") { Task { await save() } }
-                    .disabled(busy || plan == data.morning || (plan.enabled && plan.total == 0))
+                    .disabled(busy || (data.morningConfigured != false && plan == data.morning) || (plan.enabled && plan.total == 0))
             }
         }
         .overlay { if busy { ProgressView() } }
@@ -129,10 +148,6 @@ struct MorningSettingsView: View {
 
     private var schedule: some View {
         List {
-            Section {
-                DatePicker("Время запуска", selection: clock, displayedComponents: .hourAndMinute)
-                    .environment(\.timeZone, TimeZone(secondsFromGMT: 0)!)
-            } footer: { Text("Время сервера · " + (data.timezone ?? "UTC")) }.collectionRow()
             Section("Дни недели") {
                 Button("Каждый день") { plan.days = Array(1...7) }
                 Button("По будням") { plan.days = Array(1...5) }
@@ -143,21 +158,7 @@ struct MorningSettingsView: View {
                     })).disabled(plan.days == [day])
                 }
             }.collectionRow()
-        }.collectionScreen("Расписание")
-    }
-
-    // Keep the server's wall-clock value independent of the iPhone's time zone.
-    private var clock: Binding<Date> {
-        var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = TimeZone(secondsFromGMT: 0)!
-        let utc = calendar
-        return Binding(get: {
-            let hour = Int(plan.time.prefix(2)) ?? 7
-            let minute = Int(plan.time.suffix(2)) ?? 0
-            return Date(timeIntervalSinceReferenceDate: Double(hour * 3600 + minute * 60))
-        }, set: { value in
-            plan.time = String(format: "%02d:%02d", utc.component(.hour, from: value), utc.component(.minute, from: value))
-        })
+        }.collectionScreen("Повторять")
     }
 
     private func source(_ id: String) -> some View {
@@ -178,7 +179,7 @@ struct MorningSettingsView: View {
         List {
             if let playlistIssue { Text(playlistIssue).collectionRow() }
             ForEach(playlists, id: \.self) { id in source(id) }
-            Text("До 20 источников вместе с «Моей волной».").font(.footnote).collectionRow()
+            Text("До 20 источников вместе с «Моей волной» и «Премьерой».").font(.footnote).collectionRow()
         }.collectionScreen("Плейлисты")
             .task { await loadPlaylists() }
             .refreshable { await loadPlaylists() }
@@ -204,6 +205,10 @@ struct MorningSettingsView: View {
             let _: MusicServiceState = try await app.api.post("/api/services/yandex",
                 ["action": "morning", "revision": data.revision, "morning": plan.payload], timeout: 95)
             dismiss()
-        } catch { issue = error.localizedDescription }
+        } catch {
+            issue = (error as? APIError)?.status == 409
+                ? "Настройки изменились. Открой раздел заново, чтобы увидеть актуальные значения."
+                : error.localizedDescription
+        }
     }
 }

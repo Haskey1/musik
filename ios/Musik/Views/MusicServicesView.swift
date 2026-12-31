@@ -8,11 +8,38 @@ struct MusicServiceTrack: Identifiable, Decodable {
     let pending, failed: Bool
     let importedAt: String?
     let source: String?
+    let downloadState: String?
+    let downloadError: String?
+    let downloadAttempts: Int?
+
+    var downloadActive: Bool {
+        downloadState.map { ["queued", "downloading", "retry_wait", "downloaded"].contains($0) } ?? false
+    }
+
+    var canDownload: Bool {
+        trackId == nil && !artist.isEmpty && !pending && (downloadState == nil || downloadState == "failed")
+    }
 
     var status: String {
         if let importedAt { return "Загружен · " + serviceDate(importedAt) }
         if trackId != nil { return "В библиотеке" }
-        if pending { return "В очереди" }
+        if pending { return "В очереди на импорт" }
+        let attempt = downloadAttempts.map { " · попытка \($0)" } ?? ""
+        switch downloadState {
+        case "queued": return "В очереди на скачивание"
+        case "downloading": return "Скачиваем" + attempt
+        case "retry_wait": return "Повторим позже" + attempt
+        case "downloaded": return "Передан в Musik · ждём обновление каталога"
+        case "in_library": return "В библиотеке"
+        case "failed":
+            switch downloadError {
+            case "no_match": return "Не найдено · можно повторить"
+            case "soulseek_search", "sc_search": return "Ошибка поиска · можно повторить"
+            case "soulseek_transfer", "sc_transfer": return "Ошибка скачивания · можно повторить"
+            default: return "Не удалось скачать · можно повторить"
+            }
+        default: break
+        }
         if failed { return "Не удалось импортировать" }
         return artist.isEmpty ? "Нет исполнителя · проверь вручную" : "Нет в библиотеке"
     }
@@ -30,11 +57,14 @@ struct MusicServiceState: Decodable {
     let revision: String
     let issue, account, updated: String?
     let added: Int?
+    let queued: Int?
     let canUpload, hasSource: Bool?
     let morning: MorningPlan?
+    let morningConfigured: Bool?
     let playlists: [String: String]?
     let timezone, morningDay: String?
     let lastQueued: Int?
+    let sourceCounts: [String: Int]?
     let failedSources: [String]?
     let tracks, history: [MusicServiceTrack]
     var matched: Set<Int> { Set(tracks.compactMap(\.trackId)) }
@@ -61,6 +91,7 @@ struct MusicServicesView: View {
     @State private var chooseFiles = false
     @State private var selectedFiles: [URL] = []
     @State private var confirmFiles = false
+    @State private var yandexLogin = false
     @State private var filter = ServiceFilter.all
 
     var body: some View {
@@ -102,7 +133,7 @@ struct MusicServicesView: View {
         .task { await run() }
         .refreshable { await run() }
         .onChange(of: phase) { _, value in
-            if value == .active && input.isEmpty && !replacing && !chooseFiles && !confirmFiles { Task { await run() } }
+            if value == .active && input.isEmpty && !replacing && !chooseFiles && !confirmFiles && !yandexLogin { Task { await run() } }
         }
         .onDisappear { input = "" }
         .onChange(of: app.sessionGeneration) { _, _ in
@@ -115,6 +146,12 @@ struct MusicServicesView: View {
             confirmFavorites = false
             confirmImport = false
             disconnect = false
+            yandexLogin = false
+        }
+        .sheet(isPresented: $yandexLogin) {
+            YandexLoginView { token in
+                Task { await run("connect", token: token) }
+            }
         }
         .fileImporter(isPresented: $chooseFiles, allowedContentTypes: [.audio], allowsMultipleSelection: true) { result in
             switch result {
@@ -190,7 +227,7 @@ struct MusicServicesView: View {
             if let plan = data.morning {
                 NavigationLink { MorningSettingsView(data: data, plan: plan) } label: {
                     row("Утренние загрузки", "sunrise.fill",
-                        plan.enabled && data.hasSource != true ? "Нужна папка на сервере" : plan.summary)
+                        data.morningConfigured == false ? "По правилам Discovery" : plan.summary)
                 }.buttonStyle(.plain)
                 Divider()
             }
@@ -225,26 +262,42 @@ struct MusicServicesView: View {
                        detail: "Любимые треки, Моя волна и Премьера", motif: .wave)
         if let issue = data.issue { Text(issue).foregroundStyle(Theme.accentBright) }
         VStack(alignment: .leading, spacing: 12) {
-            Text("Токен Яндекс Музыки").font(.headline)
-            Text("Вставь свой токен доступа. Если аккаунт уже подключён через бота, обнови статус вверху.")
+            Text("Войти через Яндекс ID").font(.headline)
+            Text("Пароль вводится только на сайте Яндекса. Musik получит токен доступа и сохранит его на твоём сервере для «Любимого» и ежедневных подборок. Привязка общая с ботом.")
                 .font(.subheadline).foregroundStyle(Theme.muted)
-            HStack {
-                SecureField("Токен доступа", text: $input)
-                    .textInputAutocapitalization(.never).autocorrectionDisabled()
-                    .textFieldStyle(.roundedBorder)
-                PasteButton(payloadType: String.self) { values in
-                    input = values.first ?? ""
-                }.labelStyle(.iconOnly).tint(Theme.accent)
-            }
-            Text("Musik проверит доступ к «Любимому» и сохранит токен на твоём сервере для ежедневных подборок. Привязка общая с ботом.")
-                .font(.caption).foregroundStyle(Theme.muted)
             Button {
-                Task { await run("connect") }
+                guard URL(string: app.api.settings.baseURL)?.scheme?.lowercased() == "https" else {
+                    message = "Для входа через Яндекс ID подключись к Musik по HTTPS."
+                    return
+                }
+                yandexLogin = true
             } label: {
-                Text(data.linked ? "Проверить и заменить" : "Проверить и подключить").frame(maxWidth: .infinity)
+                Text("Войти через Яндекс ID").frame(maxWidth: .infinity)
             }
             .buttonStyle(PrimaryButtonStyle())
-            .disabled(input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            DisclosureGroup("Ввести токен вручную") {
+                VStack(alignment: .leading, spacing: 12) {
+                    Text("Если встроенный вход недоступен, вставь готовый токен доступа.")
+                        .font(.caption).foregroundStyle(Theme.muted)
+                    HStack {
+                        SecureField("Токен доступа", text: $input)
+                            .textInputAutocapitalization(.never).autocorrectionDisabled()
+                            .textFieldStyle(.roundedBorder)
+                        PasteButton(payloadType: String.self) { values in
+                            input = values.first ?? ""
+                        }.labelStyle(.iconOnly).tint(Theme.accent)
+                    }
+                    Button {
+                        Task { await run("connect") }
+                    } label: {
+                        Text(data.linked ? "Проверить и заменить" : "Проверить и подключить").frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.bordered)
+                    .disabled(input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+                .padding(.top, 8)
+            }
+            .font(.subheadline.weight(.medium))
             if replacing {
                 Button("Отмена") { input = ""; replacing = false }
             } else if data.linked {
@@ -257,43 +310,63 @@ struct MusicServicesView: View {
         let missing = data.missing
         let available = data.tracks.count - missing.count
         let newCount = data.matched.subtracting(app.favoriteTracks).count
+        let downloadable = missing.filter(\.canDownload)
+        let active = missing.filter(\.downloadActive)
         CollectionHero(icon: "heart.fill", label: "Яндекс Музыка · " + (data.account ?? ""),
                        title: "Любимое", detail: "В Musik \(available) из \(data.tracks.count) · Загружено \(data.history.count)",
                        progress: data.tracks.isEmpty ? nil : Double(available) / Double(data.tracks.count))
+        if !downloadable.isEmpty {
+            Button { Task { await run("download") } } label: {
+                Label("Скачать отсутствующие · \(downloadable.count)", systemImage: "arrow.down.circle.fill")
+                    .frame(maxWidth: .infinity)
+            }.buttonStyle(PrimaryButtonStyle())
+            Text("Загрузка выполняется на сервере. Яндекс передаёт только список и метаданные треков.")
+                .font(.caption).foregroundStyle(Theme.muted)
+        }
+        if !active.isEmpty {
+            Button { Task { await run() } } label: {
+                Label("Обновить статусы скачивания · \(active.count)", systemImage: "arrow.clockwise")
+            }
+        }
         VStack(alignment: .leading, spacing: 12) {
             Toggle("Обновлять список ежедневно", isOn: Binding(get: { data.daily }, set: { enabled in
                 Task { await run("daily", enabled: enabled) }
             })).tint(Theme.accent)
-            Text("Автоматический импорт настраивается в «Утренних загрузках».")
+            Text("Список, скачивание и добавление в «Любимое» Musik запускаются отдельно.")
                 .font(.caption).foregroundStyle(Theme.muted)
             Divider()
             Button { Task { await run("sync") } } label: {
-                Label("Сверить с Яндексом", systemImage: "arrow.triangle.2.circlepath")
+                Label("Обновить список лайков", systemImage: "arrow.clockwise")
             }
             if let updated = data.updated {
                 Text("Последняя сверка · " + serviceDate(updated)).font(.caption).foregroundStyle(Theme.muted)
             }
         }.padding(16).collectionPanel()
-        if missing.contains(where: { !$0.pending && $0.importedAt == nil && !$0.artist.isEmpty }) {
-            if data.hasSource == true {
-                Button { confirmImport = true } label: {
-                    Label("Проверить папку сервера", systemImage: "folder").frame(maxWidth: .infinity)
-                }.buttonStyle(PrimaryButtonStyle())
+        if data.hasSource == true || data.canUpload == true {
+            DisclosureGroup("Импорт собственных аудиофайлов") {
+                VStack(alignment: .leading, spacing: 12) {
+                    Text("Если записи уже есть у тебя, можно передать их напрямую вместо скачивания.")
+                        .font(.caption).foregroundStyle(Theme.muted)
+                    if data.hasSource == true {
+                        Button { confirmImport = true } label: {
+                            Label("Проверить папку на сервере", systemImage: "square.and.arrow.down")
+                                .frame(maxWidth: .infinity)
+                        }.buttonStyle(.bordered)
+                    }
+                    if data.canUpload == true {
+                        Button { chooseFiles = true } label: {
+                            Label("Выбрать файлы на iPhone", systemImage: "square.and.arrow.up")
+                                .frame(maxWidth: .infinity)
+                        }.buttonStyle(.bordered)
+                    }
+                }.padding(.top, 8)
             }
-            if data.hasSource != true && data.canUpload != true {
-                Text("Импорт файлов выключен на сервере. Можно добавить в любимое уже найденные треки.")
-                    .font(.caption).foregroundStyle(Theme.muted)
-            }
-            if data.canUpload == true {
-                Button { chooseFiles = true } label: {
-                    Label("Выбрать файлы на iPhone", systemImage: "square.and.arrow.up")
-                        .frame(maxWidth: .infinity)
-                }.buttonStyle(.bordered)
-            }
+            .font(.subheadline.weight(.medium))
+            .padding(16).collectionPanel()
         }
         if !data.matched.isEmpty {
             Button { confirmFavorites = true } label: {
-                Label(newCount == 0 ? "Все доступные уже в любимом" : "Добавить в любимое · \(newCount)",
+                Label(newCount == 0 ? "Все доступные уже в любимом" : "В «Любимое» Musik · \(newCount)",
                       systemImage: "heart.fill").frame(maxWidth: .infinity)
             }.buttonStyle(.bordered).disabled(newCount == 0)
         }
@@ -314,7 +387,7 @@ struct MusicServicesView: View {
                     ArtworkView(trackId: id, size: 44, fallback: track.title, cornerRadius: 8)
                         .frame(width: 44, height: 44)
                 } else {
-                    Image(systemName: track.pending ? "clock" : "music.note")
+                    Image(systemName: track.downloadActive || track.pending ? "clock" : "music.note")
                         .foregroundStyle(Theme.accentBright).frame(width: 44, height: 44).collectionPanel()
                 }
                 VStack(alignment: .leading, spacing: 3) {
@@ -352,7 +425,7 @@ struct MusicServicesView: View {
         }
     }
 
-    private func run(_ action: String? = nil, enabled: Bool? = nil) async {
+    private func run(_ action: String? = nil, enabled: Bool? = nil, token: String? = nil) async {
         guard !busy else { return }
         busy = true
         message = nil
@@ -366,7 +439,7 @@ struct MusicServicesView: View {
                 var body: [String: Any] = ["action": action, "revision": previous.revision]
                 if let enabled { body["enabled"] = enabled }
                 if action == "connect" {
-                    body["token"] = input.trimmingCharacters(in: .whitespacesAndNewlines)
+                    body["token"] = token ?? input.trimmingCharacters(in: .whitespacesAndNewlines)
                     input = ""
                 }
                 result = try await api.post(path, body, timeout: 95)
@@ -380,9 +453,16 @@ struct MusicServicesView: View {
             if let added = result.added {
                 message = "Добавлено в любимое · \(added)"
                 app.homeRevision += 1
+            } else if action == "connect" {
+                message = "Яндекс Музыка подключена" + (result.account.map { " · " + $0 } ?? "")
+            } else if action == "sync" {
+                message = "В списке \(result.tracks.count) · В Musik \(result.matched.count) · Не найдено \(result.missing.count)"
             } else if action == "import" {
                 let pending = result.tracks.filter(\.pending).count
                 message = pending > 0 ? "В очереди · \(pending). Обнови статус после обработки." : "Новых совпадений в папке нет."
+            } else if action == "download" {
+                let queued = result.queued ?? 0
+                message = queued > 0 ? "Добавлено в очередь скачивания · \(queued)" : "Новых заданий нет. Статусы обновлены."
             }
             if result.linked && page == .likes { await app.refreshFavorites() }
         } catch is CancellationError {
