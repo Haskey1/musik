@@ -23,6 +23,7 @@ const FeatureSchemaVersion = 3
 var FeatureOrder []string
 
 type FeatureContext struct {
+	MoodLift    float64            `json:"mood_lift,omitempty"`
 	Daypart     string             `json:"daypart,omitempty"`
 	ContextIDs  []string           `json:"context_ids,omitempty"`
 	Profile     string             `json:"profile,omitempty"`

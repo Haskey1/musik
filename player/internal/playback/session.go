@@ -30,6 +30,9 @@ type Session struct {
 	PlaylistKind      string
 	LastQueueAt       time.Time
 	LastProgressWrite time.Time
+	progressID        string
+	progressSeconds   float64
+	MoodLabel         string
 	UpdatedAt         time.Time
 	TasteState        taste.SessionState
 	ActiveContextIDs  []string

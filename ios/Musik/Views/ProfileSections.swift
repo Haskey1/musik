@@ -53,7 +53,7 @@ private struct TasteSection: View {
             Section {
                 VStack(alignment: .leading, spacing: 12) {
                     Text(profile?.maturity == "ready"
-                         ? "Дальше радио опирается на лайки и то, что ты дослушиваешь."
+                         ? "Радио учитывает, что ты дослушиваешь, пропускаешь и отмечаешь как любимое."
                          : "Слушай и отмечай любимое — так радио запоминает твой вкус.")
                         .font(.subheadline).foregroundStyle(Theme.muted)
                     if let p = profile {
@@ -70,6 +70,24 @@ private struct TasteSection: View {
                 .padding(.vertical, 6)
             }
             .collectionRow()
+            if let rotation = profile?.adaptiveRotation, let mood = profile?.autoMood {
+                Section {
+                    Toggle("Реже повторять песни и артистов", isOn: Binding(
+                        get: { rotation }, set: { updateRadio(rotation: $0) }
+                    ))
+                    Toggle("Подстраивать настроение", isOn: Binding(
+                        get: { mood }, set: { updateRadio(mood: $0) }
+                    ))
+                    if mood {
+                        Text("Радио учитывает последние два часа. Песни, которые ты выбираешь сам, влияют сильнее.")
+                            .font(.footnote).foregroundStyle(Theme.muted)
+                        Button("Сбросить настроение") { updateRadio(reset: true) }
+                    }
+                } header: { Text("Моё радио") }
+                  footer: { Text("Изменения применятся при следующем подборе треков.") }
+                .disabled(saving)
+                .collectionRow()
+            }
             if profile != nil {
                 Section {
                     Text("Знакомое — похожее на лайки. Новое — соседнее, забытое и случайное.")
@@ -116,6 +134,19 @@ private struct TasteSection: View {
         .profileScreen("Радио")
         .refreshable { await load() }
         .task { await load() }
+    }
+
+    private func updateRadio(rotation: Bool? = nil, mood: Bool? = nil, reset: Bool = false) {
+        guard !saving else { return }
+        saving = true
+        app.perform {
+            defer { saving = false }
+            try await app.api.saveRadioAdaptation(rotation: rotation, mood: mood, reset: reset)
+            if let rotation { profile?.adaptiveRotation = rotation }
+            if let mood { profile?.autoMood = mood }
+            if reset || mood == false { player.clearRadioMood() }
+            if reset { app.show("Настроение сброшено") }
+        }
     }
 
     private func metric(_ value: String, label: String) -> some View {

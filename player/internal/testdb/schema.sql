@@ -6,7 +6,7 @@ CREATE TABLE alembic_version (
 	version_num VARCHAR(32) NOT NULL,
 	CONSTRAINT alembic_version_pkc PRIMARY KEY (version_num)
 );
-INSERT INTO "alembic_version" VALUES('musik_16');
+INSERT INTO "alembic_version" VALUES('musik_17');
 CREATE TABLE artist_photos (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             name_key TEXT NOT NULL UNIQUE,
@@ -301,7 +301,7 @@ CREATE TABLE "radio_prefs" (profile_id TEXT NOT NULL DEFAULT '8458c014-517b-401b
 owner_scope TEXT  DEFAULT 'local',
 explore_lo  REAL NOT NULL DEFAULT 0.10 CHECK (explore_lo >= 0 AND explore_lo < 1),
 explore_hi  REAL NOT NULL DEFAULT 0.40 CHECK (explore_hi > 0 AND explore_hi <= 1),
-updated_at  TEXT NOT NULL,
+updated_at  TEXT NOT NULL, adaptive_rotation INTEGER NOT NULL DEFAULT 1, auto_mood INTEGER NOT NULL DEFAULT 1, mood_reset_at TEXT,
 CHECK (explore_lo < explore_hi),
 PRIMARY KEY(profile_id,owner_scope),
 CHECK(owner_scope IS NOT NULL));
@@ -364,7 +364,7 @@ played_at TEXT,
 closed_at TEXT,
 outcome TEXT NOT NULL DEFAULT 'pending',
 listened_ratio REAL,
-legacy INTEGER NOT NULL DEFAULT 1,
+legacy INTEGER NOT NULL DEFAULT 1, play_intent TEXT,
 UNIQUE(profile_id,id),
 FOREIGN KEY(profile_id,request_id) REFERENCES recommendation_requests(profile_id,request_id));
 CREATE TABLE "recommendation_requests" (profile_id TEXT NOT NULL DEFAULT '8458c014-517b-401b-93de-54c6ab327596' REFERENCES profiles(id),
@@ -492,6 +492,16 @@ favorite   INTEGER NOT NULL DEFAULT 0 CHECK (favorite IN (0, 1)),
 updated_at TEXT NOT NULL,
 PRIMARY KEY(profile_id,track_id),
 CHECK(track_id IS NOT NULL));
+CREATE TABLE track_replacements (
+    track_id BIGINT NOT NULL PRIMARY KEY REFERENCES tracks(id) ON DELETE CASCADE,
+    mark TEXT NOT NULL,
+    status TEXT NOT NULL,
+    candidates TEXT NOT NULL DEFAULT '[]',
+    selected INTEGER,
+    revision TEXT NOT NULL DEFAULT '',
+    lease_until BIGINT NOT NULL DEFAULT 0,
+    updated_at TEXT NOT NULL
+);
 CREATE TABLE "track_stats" (profile_id TEXT NOT NULL DEFAULT '8458c014-517b-401b-93de-54c6ab327596' REFERENCES profiles(id),
 track_id         INTEGER  REFERENCES tracks(id) ON DELETE CASCADE,
 plays            INTEGER NOT NULL DEFAULT 0 CHECK (plays >= 0),
@@ -747,6 +757,8 @@ CREATE INDEX "idx_transitions_profile" ON "transitions"(profile_id);
 CREATE INDEX "idx_user_profile_snapshots_profile" ON "user_profile_snapshots"(profile_id);
 CREATE INDEX idx_device_tokens_user
             ON device_tokens(user_id, revoked_at, expires_at);
+CREATE INDEX idx_radio_recent ON recommendation_impressions(profile_id, closed_at, id) WHERE played_at IS NOT NULL AND legacy = 0;
+CREATE INDEX idx_history_occurrence ON listening_history(profile_id, impression_id, action);
 DELETE FROM "sqlite_sequence";
 INSERT INTO "sqlite_sequence" VALUES('discover_tips',0);
 INSERT INTO "sqlite_sequence" VALUES('listening_history',0);
@@ -755,14 +767,4 @@ INSERT INTO "sqlite_sequence" VALUES('recommendation_impressions',0);
 INSERT INTO "sqlite_sequence" VALUES('user_profile_snapshots',0);
 COMMIT;
 PRAGMA foreign_keys = ON;
-CREATE TABLE IF NOT EXISTS track_replacements (
-    track_id BIGINT NOT NULL PRIMARY KEY REFERENCES tracks(id) ON DELETE CASCADE,
-    mark TEXT NOT NULL,
-    status TEXT NOT NULL,
-    candidates TEXT NOT NULL DEFAULT '[]',
-    selected INTEGER,
-    revision TEXT NOT NULL DEFAULT '',
-    lease_until BIGINT NOT NULL DEFAULT 0,
-    updated_at TEXT NOT NULL
-);
-PRAGMA user_version = 16;
+PRAGMA user_version = 17;

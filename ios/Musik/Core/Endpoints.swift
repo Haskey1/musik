@@ -99,6 +99,14 @@ extension APIClient {
                                    yearly: m.year.period)
     }
 
+    func saveRadioAdaptation(rotation: Bool? = nil, mood: Bool? = nil, reset: Bool = false) async throws {
+        var body: [String: Any] = [:]
+        if let rotation { body["adaptive_rotation"] = rotation }
+        if let mood { body["auto_mood"] = mood }
+        if reset { body["reset_mood"] = true }
+        _ = try await send("PUT", "/api/profile/explore", body: body)
+    }
+
     func saveExploreBounds(lo: Double, hi: Double) async throws {
         _ = try await send("PUT", "/api/profile/explore", body: ["explore_lo": lo, "explore_hi": hi])
     }

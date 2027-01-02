@@ -202,6 +202,42 @@ def test_profile_migration_scopes_unique_event_keys_per_profile(tmp_path) -> Non
         ).fetchone()[0] == 2
 
 
+def test_radio_upgrade_preserves_schema_16_preferences(tmp_path):
+    from musik.db.migrations import MIGRATIONS
+
+    path = tmp_path / "radio-16.db"
+    with sqlite3.connect(path) as conn:
+        for migration in MIGRATIONS:
+            if migration.version > 16:
+                break
+            migration.apply(conn)
+            conn.execute(f"PRAGMA user_version = {migration.version}")
+            conn.commit()
+        conn.execute("CREATE TABLE alembic_version (version_num VARCHAR(32) PRIMARY KEY)")
+        conn.execute("INSERT INTO alembic_version VALUES ('musik_16')")
+        profile = conn.execute(
+            "SELECT value FROM installation_state WHERE key='legacy_profile_id'"
+        ).fetchone()[0]
+        conn.execute(
+            """INSERT INTO radio_prefs(profile_id,owner_scope,explore_lo,explore_hi,updated_at)
+               VALUES (?, 'local', 0.21, 0.52, 'now')""",
+            (profile,),
+        )
+
+    assert migrate_db(path) == LATEST_SCHEMA_VERSION
+    assert migrate_db(path) == LATEST_SCHEMA_VERSION
+    with sqlite3.connect(path) as conn:
+        assert conn.execute(
+            """SELECT explore_lo, explore_hi, adaptive_rotation, auto_mood, mood_reset_at
+               FROM radio_prefs WHERE profile_id=? AND owner_scope='local'""",
+            (profile,),
+        ).fetchone() == (0.21, 0.52, 1, 1, None)
+        assert "play_intent" in {
+            row[1] for row in conn.execute("PRAGMA table_info(recommendation_impressions)")
+        }
+        assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
+
+
 def test_upstream_schema_10_upgrade_preserves_catalog_and_personal_data(tmp_path):
     from musik.db.migrations import MIGRATIONS
 
@@ -302,7 +338,7 @@ def test_home_postgres_v8_upgrade_preserves_owned_data(empty_postgres_database, 
         assert migrate_database(url, tmp_path / 'unused.db') == LATEST_SCHEMA_VERSION
         assert migrate_database(url, tmp_path / 'unused.db') == LATEST_SCHEMA_VERSION
         with engine.connect() as conn:
-            assert conn.scalar(text('SELECT version_num FROM alembic_version')) == 'musik_16'
+            assert conn.scalar(text('SELECT version_num FROM alembic_version')) == 'musik_17'
             assert conn.execute(text('SELECT title,is_remaster,is_compilation FROM tracks')).one() == ('Preserved', 0, 0)
             assert conn.execute(text('SELECT profile_id,track_id FROM favorites')).one() == (profile, 1)
             assert conn.execute(text('SELECT profile_id,track_id FROM listening_history')).one() == (profile, 1)

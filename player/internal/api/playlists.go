@@ -301,7 +301,7 @@ func (s *Server) handlePlaylistPlay(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		StartIndex   int   `json:"start_index"`
+		StartIndex   *int  `json:"start_index"`
 		StartTrackID int64 `json:"start_track_id"`
 	}
 	_ = json.NewDecoder(r.Body).Decode(&req)
@@ -335,7 +335,11 @@ func (s *Server) handlePlaylistPlay(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 404, "play", playback.ErrNoTracks.Error())
 		return
 	}
-	sess := s.Play.StartFixed(ids, "playlist", pl.Name, "user", req.StartIndex, req.StartTrackID)
+	startIdx := -1
+	if req.StartIndex != nil {
+		startIdx = *req.StartIndex
+	}
+	sess := s.Play.StartFixed(ids, "playlist", pl.Name, "user", startIdx, req.StartTrackID)
 	sess.Lock()
 	defer sess.Unlock()
 	writeJSON(w, s.playResponse(sess))

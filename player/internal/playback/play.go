@@ -113,7 +113,11 @@ func (e *Engine) StartFixed(ids []int64, mode, name, kind string, startIndex int
 	sess.Current = ids[pos]
 	sess.CurrentItem = queue.Item{}
 	e.ExcludeTrack(sess, sess.Current)
-	e.RebuildFixedQueue(sess)
+	intent := "collection"
+	if startTrackID == sess.Current || (startTrackID == 0 && startIndex == pos) {
+		intent = "choice"
+	}
+	e.rebuildFixedQueue(sess, intent)
 	sess.Unlock()
 	e.flush()
 	return sess
@@ -150,7 +154,7 @@ func (e *Engine) Jump(sess *Session, index *int, trackID int64) error {
 		sess.Current = sess.DailyIDs[pos]
 		sess.CurrentItem = queue.Item{}
 		e.ExcludeTrack(sess, sess.Current)
-		e.RebuildFixedQueue(sess)
+		e.rebuildFixedQueue(sess, "choice")
 		return nil
 	}
 	if trackID == 0 && index != nil && *index >= 0 && *index < len(sess.Queue) {
@@ -174,6 +178,7 @@ func (e *Engine) Jump(sess *Session, index *int, trackID int64) error {
 	sess.Prev = sess.Current
 	sess.Current = item.TrackID
 	sess.CurrentItem = item
+	sess.CurrentItem.Intent = "jump"
 	sess.Queue = append([]queue.Item(nil), sess.Queue[pos+1:]...)
 	e.ExcludeTrack(sess, sess.Current)
 	if len(sess.Queue) < e.Cfg.QueueSize/2 {
@@ -235,6 +240,7 @@ func (e *Engine) Back(sess *Session) error {
 			sess.Prev = sess.DailyIDs[sess.DailyPos-1]
 		}
 		sess.CurrentItem = item
+		sess.CurrentItem.Intent = "jump"
 		e.ExcludeTrack(sess, sess.Current)
 		e.RebuildFixedQueue(sess)
 		return nil
@@ -283,6 +289,7 @@ func (e *Engine) Back(sess *Session) error {
 	}
 	sess.Current = prev.TrackID
 	sess.CurrentItem = prev
+	sess.CurrentItem.Intent = "jump"
 	sess.UpdatedAt = time.Now()
 	e.persistLocked(sess)
 	e.warm(sess)
@@ -330,9 +337,25 @@ func (e *Engine) Start(mode string, seed *int64, contextIDs []string, radio ...R
 			opt.Station != "" || opt.OtherStation
 	}
 	var startID int64
+	var openingMood sessionMood
+	input := e.radioInput(sess)
 	if sess.PersonalRadio() {
 		e.excludeRuleTargets(sess)
-		startID = e.pickPersonalRadioOpening(sess)
+		plan := input.plan(e.Idx, sess, 0)
+		openingMood = plan.mood
+		for _, exclude := range plan.filters(sess.Exclude) {
+			startID = e.pickPersonalRadioOpening(sess, exclude, plan.mood)
+			if startID == 0 && (plan.rotate || plan.mood.strength > 0) {
+				if e.Discovering() {
+					startID = e.Builder.PickRandom(exclude)
+				} else {
+					startID = e.pickTunedStart(sess, exclude, plan.mood)
+				}
+			}
+			if startID != 0 {
+				break
+			}
+		}
 	}
 	if startID == 0 {
 		startID = e.pickAllowedStart(sess, seed)
@@ -350,6 +373,14 @@ func (e *Engine) Start(mode string, seed *int64, contextIDs []string, radio ...R
 		source = "manual"
 	}
 	e.createCurrentImpression(sess, source, "radio_start")
-	e.RefreshQueue(sess, startID, "radio_start")
+	if seed != nil && *seed == startID {
+		sess.CurrentItem.Intent = "seed"
+	}
+	if openingMood.strength > 0 {
+		if row, ok := e.Idx.RowOf(startID); ok && openingMood.boost(e.Idx.MetaAt(row), e.Idx.Vector(row)) > 0 {
+			sess.CurrentItem.Intent = "boosted"
+		}
+	}
+	e.refreshQueue(sess, startID, "radio_start", input)
 	return sess
 }

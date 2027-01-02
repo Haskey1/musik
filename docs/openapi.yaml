@@ -7,7 +7,7 @@ info:
     mode device tokens are fixed to one owned profile and cannot manage accounts, tokens or shared-library
     jobs. Browser state changes require X-CSRF-Token. The Python worker owns Alembic migrations for SQLite
     or PostgreSQL; the Go player validates the migration head. Radio events remain idempotent and profile-scoped.
-  x-musik-schema-version: 8
+  x-musik-schema-version: 17
 servers:
 - url: http://127.0.0.1:8787
 components:
@@ -188,9 +188,26 @@ components:
               video_id: {type: string}
               format: {type: string}
               duration: {type: number}
+    RadioPreferences:
+      type: object
+      properties:
+        auto_mood:
+          type: boolean
+          default: true
+        adaptive_rotation:
+          type: boolean
+          default: true
+        explore_lo:
+          type: number
+        explore_hi:
+          type: number
     RadioPlaybackHint:
       type: object
       properties:
+        radio_mood:
+          type: string
+          enum: [energy, calm]
+          description: Optional tendency of the current personal radio selection
         personal_radio:
           type: boolean
           description: The session is ordinary personal radio. Use the event response for the next track after a skip.
@@ -1121,10 +1138,14 @@ paths:
       summary: Taste profile
       responses:
         '200':
-          description: Taste maturity, signals, and confidence
+          description: Taste maturity, signals, confidence and boolean auto_mood and adaptive_rotation preferences
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RadioPreferences'
   /api/profile/explore:
     put:
-      summary: Update explore bounds
+      summary: Update personal radio preferences
       requestBody:
         required: true
         content:
@@ -1132,13 +1153,26 @@ paths:
             schema:
               type: object
               properties:
+                auto_mood:
+                  type: boolean
+                  description: Adapt personal radio to the last two hours of listening
+                adaptive_rotation:
+                  type: boolean
+                  description: Space repeated songs and artists in personal radio
+                reset_mood:
+                  type: boolean
+                  description: Ignore earlier mood signals without deleting history
                 explore_lo:
                   type: number
                 explore_hi:
                   type: number
       responses:
         '200':
-          description: Clamped explore bounds and bandit readiness
+          description: Clamped explore bounds, bandit readiness and boolean auto_mood and adaptive_rotation preferences
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RadioPreferences'
   /api/artwork/{id}:
     get:
       summary: Track artwork

@@ -130,6 +130,11 @@ final class PlayerController: ObservableObject {
     @Published private(set) var playlist: [Track] = []
     @Published private(set) var fixed = false
     @Published private(set) var listName: String?
+    @Published private(set) var radioMood: String?
+
+    func clearRadioMood() {
+        radioMood = nil
+    }
     @Published private(set) var maturity: String?
     @Published private(set) var isPlaying = false
     @Published private(set) var isBuffering = false
@@ -373,6 +378,7 @@ final class PlayerController: ObservableObject {
         if let m = p.maturity { maturity = m }
         let tracks = p.tracks ?? []
         fixed = p.fixed ?? !tracks.isEmpty
+        radioMood = p.personalRadio == true ? p.radioMood : nil
         playlistPosition = p.index
         if fixed {
             playlist = tracks
@@ -680,6 +686,9 @@ final class PlayerController: ObservableObject {
     private func applyLists(_ res: EventResult) {
         if let sid = res.sessionId { setSession(sid) }
         if let m = res.maturity { maturity = m }
+        if res.personalRadio != nil || res.next != nil {
+            radioMood = res.personalRadio == true ? res.radioMood : nil
+        }
         if let name = res.name.nonEmpty { listName = name }
         if let tracks = res.tracks {
             fixed = true
@@ -1236,6 +1245,7 @@ final class PlayerController: ObservableObject {
         queue = []
         playlist = []
         listName = nil
+        radioMood = nil
         position = 0
         duration = 0
         busy = false
@@ -1362,6 +1372,7 @@ final class PlayerController: ObservableObject {
         playlist = list
         queue = []
         listName = name
+        radioMood = nil
         if list.indices.contains(index) {
             loadOffline(at: index)
         } else {

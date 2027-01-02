@@ -39,6 +39,7 @@ type Meta struct {
 	HasBPM         bool
 	HasLUFS        bool
 	KeyName        string
+	KeyMode        string
 	Plays          int
 	Finishes       int
 	Partial        int

@@ -6,8 +6,11 @@ import (
 )
 
 type RadioPrefs struct {
-	ExploreLo float64
-	ExploreHi float64
+	AdaptiveRotation bool
+	AutoMood         bool
+	MoodResetAt      time.Time
+	ExploreLo        float64
+	ExploreHi        float64
 }
 
 type ExploreArmRow struct {
@@ -21,10 +24,11 @@ type ExploreArmRow struct {
 }
 
 func (s *Store) LoadRadioPrefs() (RadioPrefs, error) {
-	prefs := RadioPrefs{ExploreLo: 0.10, ExploreHi: 0.40}
+	prefs := RadioPrefs{AdaptiveRotation: true, AutoMood: true, ExploreLo: 0.10, ExploreHi: 0.40}
 	var lo, hi float64
+	var reset string
 	err := s.DB.QueryRow(`
-SELECT explore_lo, explore_hi FROM radio_prefs WHERE profile_id = ? AND owner_scope='local'`, s.ProfileID).Scan(&lo, &hi)
+SELECT explore_lo, explore_hi, adaptive_rotation,auto_mood,COALESCE(mood_reset_at,'') FROM radio_prefs WHERE profile_id = ? AND owner_scope='local'`, s.ProfileID).Scan(&lo, &hi, &prefs.AdaptiveRotation, &prefs.AutoMood, &reset)
 	if err == sql.ErrNoRows {
 		return prefs, nil
 	}
@@ -32,17 +36,40 @@ SELECT explore_lo, explore_hi FROM radio_prefs WHERE profile_id = ? AND owner_sc
 		return prefs, err
 	}
 	prefs.ExploreLo, prefs.ExploreHi = lo, hi
+	prefs.MoodResetAt, _ = time.Parse(time.RFC3339Nano, reset)
 	return prefs, nil
 }
 
 func (s *Store) SaveRadioPrefs(lo, hi float64) error {
+	return s.UpdateRadioPrefs(&lo, &hi, nil, nil, false)
+}
+
+// Omitted fields must survive a concurrent change on another device.
+func (s *Store) UpdateRadioPrefs(lo, hi *float64, rotation, mood *bool, reset bool) error {
+	flag := func(v *bool) any {
+		if v == nil {
+			return nil
+		}
+		if *v {
+			return 1
+		}
+		return 0
+	}
 	now := time.Now().UTC().Format(time.RFC3339Nano)
+	var cutoff any
+	if reset || (mood != nil && !*mood) {
+		cutoff = now
+	}
 	_, err := s.DB.Exec(`
-INSERT INTO radio_prefs(owner_scope, explore_lo, explore_hi, updated_at, profile_id)
-VALUES ('local', ?, ?, ?, ?)
+INSERT INTO radio_prefs(owner_scope, explore_lo, explore_hi, updated_at, profile_id, adaptive_rotation, auto_mood, mood_reset_at)
+VALUES ('local', COALESCE(?,0.10), COALESCE(?,0.40), ?, ?, COALESCE(?,1), COALESCE(?,1), ?)
 ON CONFLICT(profile_id,owner_scope) DO UPDATE SET
-  explore_lo=excluded.explore_lo, explore_hi=excluded.explore_hi, updated_at=excluded.updated_at`,
-		lo, hi, now, s.ProfileID)
+  explore_lo=COALESCE(?,radio_prefs.explore_lo), explore_hi=COALESCE(?,radio_prefs.explore_hi),
+  updated_at=excluded.updated_at,
+  adaptive_rotation=COALESCE(?,radio_prefs.adaptive_rotation),
+  auto_mood=COALESCE(?,radio_prefs.auto_mood),
+  mood_reset_at=COALESCE(excluded.mood_reset_at,radio_prefs.mood_reset_at)`,
+		lo, hi, now, s.ProfileID, flag(rotation), flag(mood), cutoff, lo, hi, flag(rotation), flag(mood))
 	return err
 }
 

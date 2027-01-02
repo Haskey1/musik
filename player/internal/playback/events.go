@@ -111,6 +111,16 @@ func (e *Engine) ApplyEvent(sess *Session, ev Event) EventResult {
 			ListenedSec: ev.ListenedSec, ListenedRatio: ratio, Outcome: outcome,
 		}
 	}
+	// A restored session has no in-memory high-water mark. Seed it once,
+	// including when the first event after restart is another progress tick.
+	if (ev.Type == "progress" || (terminal && !failed)) && ref.Played &&
+		ev.ImpressionID != "" && sess.progressID != ev.ImpressionID {
+		saved, err := e.Store.ProgressSeconds(sess.ID, ev.TrackID, ev.ImpressionID)
+		if err != nil {
+			return EventResult{Error: err.Error()}
+		}
+		sess.progressID, sess.progressSeconds = ev.ImpressionID, saved
+	}
 	transitionFrom := sess.Prev
 	if ref.Repeat {
 		transitionFrom = 0
@@ -123,6 +133,10 @@ func (e *Engine) ApplyEvent(sess *Session, ev Event) EventResult {
 			return EventResult{OK: true, Ignored: true, IgnoreReason: "duplicate_event"}
 		}
 		start := event("", 0)
+		start.PlayIntent = sess.CurrentItem.Intent
+		if queuedStart.TrackID != 0 {
+			start.PlayIntent = queuedStart.Intent
+		}
 		if queuedStart.TrackID != 0 && queuedStart.ImpressionID != sess.CurrentItem.ImpressionID {
 			start.DisplacedImpressionID = sess.CurrentItem.ImpressionID
 		}
@@ -147,6 +161,8 @@ func (e *Engine) ApplyEvent(sess *Session, ev Event) EventResult {
 			e.Idx.BumpShownLocal(ev.TrackID)
 			_ = e.Store.BumpRecStats(ev.TrackID, 1, 0, 0)
 		}
+		sess.progressID, sess.progressSeconds = ev.ImpressionID, 0
+		sess.LastProgressWrite = time.Time{}
 		if transitionFrom != 0 && transitionFrom != ev.TrackID {
 			_ = e.Store.BumpTransition(transitionFrom, ev.TrackID, 1.0)
 			e.BumpTransitionMem(transitionFrom, ev.TrackID, 1.0)
@@ -159,12 +175,23 @@ func (e *Engine) ApplyEvent(sess *Session, ev Event) EventResult {
 		return EventResult{OK: true}
 
 	case "progress":
+		if !ref.Played && ev.ImpressionID != "" {
+			return EventResult{OK: true, Ignored: true, IgnoreReason: "missing_start"}
+		}
 		if sess.LastProgressWrite.IsZero() ||
 			time.Since(sess.LastProgressWrite) >= 45*time.Second {
-			if _, err := e.Store.ApplyLifecycleEvent(event("", 0)); err != nil {
+			result, err := e.Store.ApplyLifecycleEvent(event("", 0))
+			if err != nil {
 				return EventResult{Error: err.Error()}
 			}
+			if !result.Inserted {
+				return EventResult{OK: true, Ignored: true, IgnoreReason: "duplicate_event"}
+			}
 			sess.LastProgressWrite = time.Now()
+		}
+		// Keep the high-water mark even between throttled DB writes.
+		if ev.ListenedSec != nil && ev.ImpressionID != "" && sess.progressID == ev.ImpressionID {
+			sess.progressSeconds = max(sess.progressSeconds, *ev.ListenedSec)
 		}
 		if len(sess.DailyIDs) == 0 &&
 			sess.Current != 0 &&
@@ -186,10 +213,29 @@ func (e *Engine) ApplyEvent(sess *Session, ev Event) EventResult {
 			listened = *ev.PositionSec
 		}
 		dur := 0.0
-		if ev.DurationSec != nil {
+		if ev.DurationSec != nil && *ev.DurationSec > 0 {
 			dur = *ev.DurationSec
 		} else if row, ok := e.Idx.RowOf(ev.TrackID); ok {
 			dur = e.Idx.MetaAt(row).Duration
+		}
+		// Some clients reset their counter just before end/skip. Recover only
+		// actual listening within this occurrence, never an old play or a seek.
+		if !failed && ref.Played && ev.ImpressionID != "" {
+			high := sess.progressSeconds
+			if high > 0 {
+				if ev.ListenedSec == nil {
+					listened = high
+				} else {
+					listened = max(listened, high)
+				}
+			}
+			if dur > 0 {
+				listened = min(listened, dur)
+			}
+			listened = max(0, listened)
+			if ev.ListenedSec != nil || high > 0 {
+				ev.ListenedSec = &listened
+			}
 		}
 		ratio := 0.0
 		if dur > 0 {
@@ -204,7 +250,9 @@ func (e *Engine) ApplyEvent(sess *Session, ev Event) EventResult {
 		outcome := "partial"
 		if failed {
 			outcome = "abandoned"
-		} else if reason == "completed" || ratio >= 0.8 {
+		} else if ratio >= 0.8 || (reason == "completed" && (ev.ListenedSec == nil || (dur <= 0 && listened > 0))) {
+			// A client may report completion after seeking to the end. Prefer
+			// elapsed audio when available, retaining the legacy reason fallback.
 			outcome = "finished"
 		} else if (ev.Type == "skip" || reason == "skipped") && ratio < 0.3 {
 			outcome = "early_skip"
@@ -214,6 +262,7 @@ func (e *Engine) ApplyEvent(sess *Session, ev Event) EventResult {
 		var err error
 		if repeating {
 			item, request, impression := e.currentImpression(sess, sess.Current, "manual", "repeat")
+			item.Intent = "repeat"
 			repeatItem = item
 			// Drain older asynchronous snapshots before writing the new current
 			// occurrence in the same transaction as the terminal event.

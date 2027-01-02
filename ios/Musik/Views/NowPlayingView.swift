@@ -477,6 +477,11 @@ struct NowPlayingView: View {
                 Text("Дальше в радио")
                     .font(.footnote.weight(.semibold))
                     .foregroundStyle(Theme.playerLabel.opacity(0.7))
+                if !player.offlineMode, let mood = player.radioMood, mood == "energy" || mood == "calm" {
+                    Label(mood == "energy" ? "Чуть бодрее" : "Чуть спокойнее", systemImage: "waveform")
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(Theme.playerLabel)
+                }
                 ForEach(queue.indices, id: \.self) { i in
                     let item = queue[i]
                     QueueRow(item: item) {

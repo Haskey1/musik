@@ -23,9 +23,12 @@ func (s *Server) handlePlay(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "bad_json", "bad json")
 		return
 	}
-	startIdx := 0
+	startIdx := -1
 	if req.StartIndex != nil {
 		startIdx = *req.StartIndex
+	}
+	if req.TrackID != 0 && len(req.TrackIDs) == 0 && req.Artist == "" && req.Album == "" {
+		startIdx = 0
 	}
 	ids, name, err := s.Play.ResolvePlayIDs(playback.PlaySpec{
 		TrackID: req.TrackID, TrackIDs: req.TrackIDs,

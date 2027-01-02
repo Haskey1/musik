@@ -22,8 +22,8 @@ type Store struct {
 	ReadOnly  bool
 }
 
-const SupportedSchemaVersion = 16
-const SupportedSchemaRevision = "musik_16"
+const SupportedSchemaVersion = 17
+const SupportedSchemaRevision = "musik_17"
 
 func mondayZeroWeekday(day time.Weekday) int { return (int(day) + 6) % 7 }
 
@@ -54,6 +54,7 @@ type TrackRow struct {
 	HasBPM         bool
 	HasLUFS        bool
 	KeyName        string
+	KeyMode        string
 }
 
 // OpenDatabase opens the configured backend and validates that `musik db

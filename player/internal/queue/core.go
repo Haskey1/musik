@@ -12,6 +12,9 @@ import (
 
 // CoreOpts is the single candidate → feature → score → select path.
 type CoreOpts struct {
+	// Online policy only. The shared Go/Python model inputs are unchanged.
+	MoodAdjustment    func(index.Meta, []float32) float64
+	DistinctArtists   bool
 	CurrentID         int64
 	Taste             []float32
 	Session           []float32
@@ -110,23 +113,32 @@ func (b *Builder) BuildCore(opts CoreOpts) []Item {
 		})
 		score := model.Score(values) - 0.35*downrank
 		score += 0.75 * MoodPresetScore(meta, opts.MoodPreset)
+		var lift float64
+		if opts.MoodAdjustment != nil {
+			lift = opts.MoodAdjustment(meta, b.Idx.Vector(cand.Row))
+			score += lift
+		}
 		cand.Primary = primarySource(cand.Sources)
 		scored = append(scored, ScoredCandidate{
-			Candidate: cand, Score: score, Features: values, Downrank: downrank,
+			Candidate: cand, MoodLift: lift, Score: score, Features: values, Downrank: downrank,
 		})
 	}
 
 	quotas := coreQuotas(opts)
+	limit := 2
+	if opts.DistinctArtists {
+		limit = 1
+	}
 	selected := Select(scored, SelectOpts{
 		Size: opts.Size, Quotas: quotas,
-		MMRLambda: ActiveSpec.MMRLambda, ArtistLimit: 2, Idx: b.Idx, CurrentID: opts.CurrentID,
+		MMRLambda: ActiveSpec.MMRLambda, ArtistLimit: limit, Idx: b.Idx, CurrentID: opts.CurrentID,
 	})
 	seq := BeamSequence(b.Idx, opts.CurrentID, selected, opts.Size, 6, opts.Profile, opts.Transitions, 0.35, opts.LearnedTransition)
 	chosen := seq.Items
 	if len(chosen) == 0 {
 		chosen = Select(scored, SelectOpts{
 			Size: opts.Size, Quotas: quotas, MMRLambda: ActiveSpec.MMRLambda,
-			ArtistLimit: 2, Idx: b.Idx, CurrentID: opts.CurrentID,
+			ArtistLimit: limit, Idx: b.Idx, CurrentID: opts.CurrentID,
 		})
 	}
 
@@ -140,7 +152,8 @@ func (b *Builder) BuildCore(opts CoreOpts) []Item {
 			logged[positionIdx] = float64(i)
 		}
 		ctx := FeatureContext{
-			Daypart: opts.DaypartName, ContextIDs: opts.ContextIDs, Profile: string(opts.Profile),
+			MoodLift: c.MoodLift,
+			Daypart:  opts.DaypartName, ContextIDs: opts.ContextIDs, Profile: string(opts.Profile),
 			Position: i, DurationSec: meta.Duration, MoodPreset: opts.MoodPreset,
 		}
 		if opts.Allocation != nil && opts.Allocation.SampledP > 0 {
@@ -160,7 +173,12 @@ func (b *Builder) BuildCore(opts CoreOpts) []Item {
 		if boostIdx >= 0 && boostIdx < len(c.Features) {
 			newBoost = c.Features[boostIdx] > 0.01
 		}
+		intent := ""
+		if c.MoodLift > 0 {
+			intent = "boosted"
+		}
 		out = append(out, Item{
+			Intent:  intent,
 			TrackID: meta.ID, Artist: meta.Artist, Title: meta.Title, Album: meta.Album,
 			Path: meta.Path, Duration: meta.Duration, Score: c.Score,
 			CosineTaste: float64(c.Sims.Taste), CosineCur: float64(c.Sims.Current),
@@ -192,6 +210,9 @@ func MoodPresetScore(meta index.Meta, preset string) float64 {
 
 	mode := 0.0
 	key := strings.ToLower(strings.TrimSpace(meta.KeyName))
+	if meta.KeyMode != "" {
+		key = strings.ToLower(strings.TrimSpace(meta.KeyMode))
+	}
 	switch {
 	case strings.Contains(key, "major"), strings.Contains(key, "maj"):
 		mode = 1

@@ -34,6 +34,8 @@ func (s *Server) exploreState() map[string]any {
 		})
 	}
 	return map[string]any{
+		"adaptive_rotation":   prefs.AdaptiveRotation,
+		"auto_mood":           prefs.AutoMood,
 		"explore_lo":          lo,
 		"explore_hi":          hi,
 		"explore_ratio":       s.Play.Explore(),
@@ -46,6 +48,9 @@ func (s *Server) exploreState() map[string]any {
 
 func (s *Server) handleExploreBounds(w http.ResponseWriter, r *http.Request) {
 	var body struct {
+		Rotation  *bool    `json:"adaptive_rotation"`
+		AutoMood  *bool    `json:"auto_mood"`
+		Reset     bool     `json:"reset_mood"`
 		ExploreLo *float64 `json:"explore_lo"`
 		ExploreHi *float64 `json:"explore_hi"`
 	}
@@ -53,21 +58,31 @@ func (s *Server) handleExploreBounds(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "bad_json", "invalid json")
 		return
 	}
-	prefs, _ := s.Store.LoadRadioPrefs()
-	lo, hi := prefs.ExploreLo, prefs.ExploreHi
-	if lo == 0 && hi == 0 {
-		lo, hi = s.Cfg.ExploreLo, s.Cfg.ExploreHi
+	if body.ExploreLo != nil || body.ExploreHi != nil {
+		prefs, err := s.Store.LoadRadioPrefs()
+		if err != nil {
+			writeErr(w, 500, "db", err.Error())
+			return
+		}
+		lo, hi := prefs.ExploreLo, prefs.ExploreHi
+		if lo == 0 && hi == 0 {
+			lo, hi = s.Cfg.ExploreLo, s.Cfg.ExploreHi
+		}
+		if body.ExploreLo != nil {
+			lo = *body.ExploreLo
+		}
+		if body.ExploreHi != nil {
+			hi = *body.ExploreHi
+		}
+		lo, hi = queue.ClampExploreBounds(lo, hi)
+		body.ExploreLo, body.ExploreHi = &lo, &hi
 	}
-	if body.ExploreLo != nil {
-		lo = *body.ExploreLo
-	}
-	if body.ExploreHi != nil {
-		hi = *body.ExploreHi
-	}
-	lo, hi = queue.ClampExploreBounds(lo, hi)
-	if err := s.Store.SaveRadioPrefs(lo, hi); err != nil {
+	if err := s.Store.UpdateRadioPrefs(body.ExploreLo, body.ExploreHi, body.Rotation, body.AutoMood, body.Reset); err != nil {
 		writeErr(w, 500, "db", err.Error())
 		return
+	}
+	if body.Reset || (body.AutoMood != nil && !*body.AutoMood) {
+		s.Play.ClearMoodLabels()
 	}
 	writeJSON(w, s.exploreState())
 }

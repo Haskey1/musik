@@ -151,7 +151,7 @@ func maxRowSimilarity(row int, similarities [][]float32) float32 {
 	return best
 }
 
-func (e *Engine) pickPersonalRadioOpening(sess *Session) int64 {
+func (e *Engine) pickPersonalRadioOpening(sess *Session, exclude map[int64]bool, mood sessionMood) int64 {
 	history, err := e.Store.RecentRadioOpenings()
 	if err != nil || len(history) == 0 {
 		return 0
@@ -195,7 +195,7 @@ func (e *Engine) pickPersonalRadioOpening(sess *Session) int64 {
 	eval := e.sessionRules(sess)
 	for row, n := 0, len(interestSims[0]); row < n; row++ {
 		meta := e.Idx.MetaAt(row)
-		if sess.Exclude[meta.ID] || (eval != nil && eval.HardBlocked(meta.ID)) {
+		if exclude[meta.ID] || (eval != nil && eval.HardBlocked(meta.ID)) {
 			continue
 		}
 		fit, direction := float32(0), 0
@@ -211,7 +211,7 @@ func (e *Engine) pickPersonalRadioOpening(sess *Session) int64 {
 		for _, opening := range openingSims {
 			repeated += max(0, float64(maxRowSimilarity(row, opening)-radioInterestFit)) / (1 - radioInterestFit)
 		}
-		score := float64(fit) - 0.65*repeated/float64(len(openings))
+		score := float64(fit) + mood.boost(meta, e.Idx.Vector(row)) - 0.65*repeated/float64(len(openings))
 		if eval != nil {
 			score -= 0.35 * eval.Downrank(meta.ID)
 		}
