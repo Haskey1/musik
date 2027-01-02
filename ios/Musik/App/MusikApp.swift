@@ -77,6 +77,7 @@ struct MainView: View {
     @State private var reopenPlayer = false
     @Namespace private var playerZoom
     @State private var selection = 0
+    @State private var miniPlayerTops: [Int: CGFloat] = [:]
     @State private var paths: [NavigationPath] = Array(repeating: NavigationPath(), count: 4)
 
     var body: some View {
@@ -189,11 +190,15 @@ struct MainView: View {
             content()
                 .withRoutes()
         }
+        .environment(\.miniPlayerTop, player.current == nil ? nil : miniPlayerTops[index])
         .safeAreaInset(edge: .bottom, spacing: 0) {
             if player.current != nil {
                 MiniPlayer(active: selection == index && !playerPresentation.sheetInFlight,
                            sourceTab: selection == index && !reduceMotion ? index : nil,
                            zoomNamespace: playerZoom) { openPlayer(sourceTab: index, preview: $0) }
+                    .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minY } action: {
+                        miniPlayerTops[index] = $0
+                    }
                     .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
             }
         }

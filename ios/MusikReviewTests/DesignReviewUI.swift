@@ -69,6 +69,36 @@ final class DesignReviewUI: XCTestCase {
         XCTAssertTrue(radio.isSelected)
     }
 
+    func testLastMorningTrackClearsMiniPlayer() {
+        checkLastMorningTrack(large: false)
+    }
+
+    func testLastMorningTrackClearsMiniPlayerAtXXL() {
+        checkLastMorningTrack(large: true)
+    }
+
+    private func checkLastMorningTrack(large: Bool) {
+        start(large: large)
+        let mini = app.buttons["mini-player-open"].firstMatch
+        visible(mini)
+        let morning = app.buttons["Утренний выпуск"].firstMatch
+        visible(morning)
+        morning.tap()
+        let archive = app.buttons["Список треков и архив"].firstMatch
+        visible(archive)
+        archive.tap()
+        visible(app.buttons["Сохранить выпуск на телефон"].firstMatch)
+        app.swipeUp()
+        app.swipeUp()
+        let menu = app.buttons["Действия с треком «Трек 9»"].firstMatch
+        visible(menu)
+        visible(mini)
+        XCTAssertLessThanOrEqual(menu.frame.maxY, mini.frame.minY)
+        capture(large ? "morning-end-xxl" : "morning-end")
+        menu.tap()
+        visible(app.buttons["Радио от трека"].firstMatch)
+    }
+
     func testAccountEdgeAndLyrics() {
         start()
         let mini = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Проверка длинного'")).firstMatch

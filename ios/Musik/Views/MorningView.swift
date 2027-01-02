@@ -152,6 +152,8 @@ struct MorningCard: View {
 
 private struct MorningView: View {
     @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.miniPlayerTop) private var miniPlayerTop
+    @State private var viewportBottom: CGFloat = 0
     @ObservedObject var store: MorningStore
     @EnvironmentObject private var app: AppState
     @EnvironmentObject private var player: PlayerController
@@ -206,6 +208,10 @@ private struct MorningView: View {
             }
             .padding(.horizontal, 18).padding(.bottom, 28)
         }
+        .contentMargins(.bottom, MiniPlayerLayout.overlap(viewportBottom: viewportBottom, playerTop: miniPlayerTop))
+        .onGeometryChange(for: CGFloat.self) { proxy in
+            proxy.frame(in: .global).maxY - proxy.safeAreaInsets.bottom
+        } action: { viewportBottom = $0 }
         .foregroundStyle(Theme.cream)
         .background(Theme.backdrop)
         .navigationBarTitleDisplayMode(.inline)

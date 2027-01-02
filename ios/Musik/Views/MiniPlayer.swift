@@ -1,5 +1,25 @@
 import SwiftUI
 
+private struct MiniPlayerTopKey: EnvironmentKey {
+    static let defaultValue: CGFloat? = nil
+}
+
+extension EnvironmentValues {
+    var miniPlayerTop: CGFloat? {
+        get { self[MiniPlayerTopKey.self] }
+        set { self[MiniPlayerTopKey.self] = newValue }
+    }
+}
+
+enum MiniPlayerLayout {
+    // Pushed scroll views can inherit only the tab bar inset. Both edges are
+    // in the same window, so a fully propagated safe area adds no extra space.
+    static func overlap(viewportBottom: CGFloat, playerTop: CGFloat?) -> CGFloat {
+        guard let playerTop else { return 0 }
+        return max(0, viewportBottom - playerTop)
+    }
+}
+
 struct MiniPlayer: View {
     @EnvironmentObject var player: PlayerController
     var active = true
@@ -58,6 +78,7 @@ struct MiniPlayer: View {
                     .buttonStyle(.plain)
                     .accessibilityLabel([track.displayTitle, track.displayArtist].filter { !$0.isEmpty }.joined(separator: ", "))
                     .accessibilityHint("Открывает плеер")
+                    .accessibilityIdentifier("mini-player-open")
                     .modifier(PlayerSwipe(threshold: 60, onTap: expand))
                     HStack(spacing: 12) {
                         Button {

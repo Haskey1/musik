@@ -1,7 +1,7 @@
 import CoreMotion
 import SwiftUI
 
-/// Only the portrait observes tilt updates. The mist samples the same values on its timeline.
+/// Only the portrait observes tilt. Publish changes of cadence, never every scroll offset.
 @MainActor
 final class HomeMistInput: ObservableObject {
     final class PortraitMotion: ObservableObject {
@@ -9,16 +9,55 @@ final class HomeMistInput: ObservableObject {
     }
 
     let portrait = PortraitMotion()
-    var pageProgress: CGFloat = 1
+    @Published private(set) var isPaging = false
+    var pageProgress: CGFloat = 1 {
+        didSet {
+            let moving = pageProgress > 0.001 && pageProgress < 0.999
+            if moving != isPaging { isPaging = moving }
+        }
+    }
+    private var flow = Flow()
     nonisolated static let bleed: CGFloat = 56
+
+    /// A damped follower in page widths. The closed form keeps the same timing
+    /// across the idle, playback and gesture frame rates, including reversals.
+    struct Flow {
+        private var lastTime: TimeInterval?
+        private(set) var position: CGFloat = 0
+        private(set) var velocity: CGFloat = 0
+
+        mutating func update(target: CGFloat, time: TimeInterval) {
+            defer { self.lastTime = time }
+            guard let lastTime, time >= lastTime, time - lastTime < 0.4 else {
+                position = target
+                velocity = 0
+                return
+            }
+            let dt = CGFloat(time - lastTime)
+            let decay: CGFloat = 10
+            let frequency: CGFloat = 11
+            let offset = position - target
+            let sine = sin(frequency * dt) / frequency
+            let cosine = cos(frequency * dt)
+            let envelope = exp(-decay * dt)
+            position = target + envelope * (offset * cosine + (velocity + decay * offset) * sine)
+            let stiffness = decay * decay + frequency * frequency
+            velocity = envelope * (velocity * cosine - (stiffness * offset + decay * velocity) * sine)
+        }
+    }
 
     struct Frame {
         var tilt: CGSize = .zero
         var point: CGPoint?
         var strength: Double = 0
         var pageProgress: CGFloat = 1
+        var flow = Flow()
 
         var pageSweep: CGFloat { 4 * pageProgress * (1 - pageProgress) }
+        var travel: CGFloat { 1 - pageProgress }
+        var current: CGFloat {
+            min(1, max(-1, (travel - flow.position) * 1.6 + flow.velocity * 0.26))
+        }
 
         static func progress(offset: CGFloat, pageWidth: CGFloat) -> CGFloat {
             guard pageWidth > 0 else { return 1 }
@@ -59,6 +98,7 @@ final class HomeMistInput: ObservableObject {
             }
         } else {
             motion.stopDeviceMotionUpdates()
+            flow = Flow()
             reference = nil
             // Hold the last position behind the sheet during the system zoom.
             // Recentring resumes through the same low-pass filter on return.
@@ -85,7 +125,8 @@ final class HomeMistInput: ObservableObject {
     }
 
     func frame(at date: Date) -> Frame {
-        var result = Frame(tilt: portrait.tilt, pageProgress: pageProgress)
+        flow.update(target: 1 - pageProgress, time: date.timeIntervalSinceReferenceDate)
+        var result = Frame(tilt: portrait.tilt, pageProgress: pageProgress, flow: flow)
         if let touch {
             result.strength = Frame.touchStrength(after: date.timeIntervalSince(touch.time))
             if result.strength > 0 { result.point = touch.point }

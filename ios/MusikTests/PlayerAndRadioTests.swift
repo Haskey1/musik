@@ -4,6 +4,73 @@ import XCTest
 @testable import Musik
 
 final class PlayerAndRadioTests: XCTestCase {
+    func testHomeMistHasFourDepthSlicesInEachAppearance() throws {
+        let bundle = Bundle(for: HomeMistInput.self)
+        for appearance in [UIUserInterfaceStyle.light, .dark] {
+            let traits = UITraitCollection(userInterfaceStyle: appearance)
+            let image = try XCTUnwrap(UIImage(named: "HomeMistVolume", in: bundle, compatibleWith: traits))
+            let atlas = try XCTUnwrap(image.cgImage)
+            XCTAssertEqual(atlas.width, 1536)
+            XCTAssertEqual(atlas.height, 896)
+            var bytes = [UInt8](repeating: 0, count: 96 * 56 * 4)
+            try bytes.withUnsafeMutableBytes { buffer in
+                let flags = CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue
+                let context = try XCTUnwrap(CGContext(data: buffer.baseAddress, width: 96, height: 56,
+                                                      bitsPerComponent: 8, bytesPerRow: 96 * 4,
+                                                      space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: flags))
+                context.draw(atlas, in: CGRect(x: 0, y: 0, width: 96, height: 56))
+            }
+            for tile in 0..<4 {
+                var peak: UInt8 = 0
+                let start = (tile / 2) * 28 * 96 + (tile % 2) * 48
+                for y in 0..<28 {
+                    for x in 0..<48 { peak = max(peak, bytes[4 * (start + y * 96 + x) + 3]) }
+                }
+                XCTAssertGreaterThan(peak, 96, "Missing mist in slice \(tile)")
+            }
+        }
+    }
+
+    func testMistFollowsBothDirectionsAndSettlesAfterCancellation() {
+        var flow = HomeMistInput.Flow()
+        flow.update(target: 0, time: 0)
+        flow.update(target: 0.6, time: 0.05)
+        let outward = HomeMistInput.Frame(pageProgress: 0.4, flow: flow)
+        XCTAssertGreaterThan(outward.current, 0)
+        XCTAssertGreaterThan(flow.position, 0)
+        XCTAssertLessThan(flow.position, outward.travel)
+
+        flow.update(target: 0, time: 0.15)
+        XCTAssertLessThan(HomeMistInput.Frame(pageProgress: 1, flow: flow).current, 0)
+        for i in 4...20 { flow.update(target: 0, time: Double(i) / 20) }
+        XCTAssertEqual(flow.position, 0, accuracy: 0.001)
+        XCTAssertEqual(flow.velocity, 0, accuracy: 0.01)
+    }
+
+    func testMistInertiaIsTimeBasedAndDoesNotReplayAfterPause() {
+        var positions: [CGFloat] = []
+        for fps in [20, 30, 60] {
+            var flow = HomeMistInput.Flow()
+            flow.update(target: 0, time: 0)
+            for i in 1...(fps / 5) { flow.update(target: 1, time: Double(i) / Double(fps)) }
+            positions.append(flow.position)
+            flow.update(target: 0.35, time: 2)
+            XCTAssertEqual(flow.position, 0.35)
+            XCTAssertEqual(flow.velocity, 0)
+        }
+        XCTAssertGreaterThan(positions[0], 0.9)
+        XCTAssertEqual(positions[0], positions[1], accuracy: 0.0001)
+        XCTAssertEqual(positions[1], positions[2], accuracy: 0.0001)
+    }
+
+    func testMiniPlayerCompensatesOnlyForMissingBottomInset() {
+        XCTAssertEqual(MiniPlayerLayout.overlap(viewportBottom: 849, playerTop: nil), 0)
+        XCTAssertEqual(MiniPlayerLayout.overlap(viewportBottom: 781, playerTop: 781), 0)
+        XCTAssertEqual(MiniPlayerLayout.overlap(viewportBottom: 760, playerTop: 781), 0)
+        XCTAssertEqual(MiniPlayerLayout.overlap(viewportBottom: 849, playerTop: 781), 68)
+        XCTAssertEqual(MiniPlayerLayout.overlap(viewportBottom: 849, playerTop: 695), 154)
+    }
+
     func testMistPageSweepPeaksBetweenPagesAndClampsBounce() {
         for width: CGFloat in [320, 393, 768] {
             for fraction: CGFloat in [-0.2, 0, 0.5, 1, 1.2] {
