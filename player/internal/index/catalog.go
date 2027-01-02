@@ -78,7 +78,7 @@ func buildCatalog(rows []db.TrackRow, dim int, vector func(i int, r db.TrackRow)
 			Duration: r.Duration, FileMD5: r.FileMD5, CreatedAt: parseTime(r.CreatedAt),
 			ArtworkPath: r.ArtworkPath, ClusterID: r.ClusterID,
 			Year: r.Year, BPM: r.BPM, LUFS: r.LUFS, HasBPM: r.HasBPM, HasLUFS: r.HasLUFS,
-			KeyName: r.KeyName,
+			KeyName: r.KeyName, KeyMode: r.KeyMode,
 		}
 		c.idRow[r.ID] = i
 		if r.FileMD5 != "" {

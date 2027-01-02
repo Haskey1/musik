@@ -277,7 +277,17 @@ ORDER BY queued_at DESC LIMIT 2`, s.ProfileID, sessionID, trackID)
 	return refs[0], nil
 }
 
+// Progress belongs to one occurrence. Position alone can be a seek.
+func (s *Store) ProgressSeconds(session string, track int64, impression string) (float64, error) {
+	var sec float64
+	err := s.DB.QueryRow(`SELECT COALESCE(MAX(listened_sec),0) FROM listening_history
+ WHERE profile_id=? AND impression_id=? AND session_id=? AND track_id=? AND action='progress'`,
+		s.ProfileID, impression, session, track).Scan(&sec)
+	return sec, err
+}
+
 type LifecycleEvent struct {
+	PlayIntent    string
 	EventID       string
 	Type          string
 	TrackID       int64
@@ -358,10 +368,10 @@ ON CONFLICT DO NOTHING`,
 	case "track_start":
 		result, err = tx.Exec(`
 UPDATE recommendation_impressions
-SET played_at=?
+SET played_at=?, play_intent=?
 WHERE profile_id=? AND impression_id=? AND session_id=? AND track_id=? AND legacy=0
   AND outcome='pending' AND played_at IS NULL AND closed_at IS NULL`,
-			nowText, s.ProfileID, ev.ImpressionID, ev.SessionID, ev.TrackID)
+			nowText, nullStr(ev.PlayIntent), s.ProfileID, ev.ImpressionID, ev.SessionID, ev.TrackID)
 		if err == nil {
 			out.LifecycleChanged, _ = changed(result)
 		}

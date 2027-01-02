@@ -18,6 +18,7 @@ var (
 )
 
 type ScoredCandidate struct {
+	MoodLift float64
 	Candidate
 	Score    float64
 	Features []float64

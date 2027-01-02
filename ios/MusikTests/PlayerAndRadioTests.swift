@@ -71,6 +71,22 @@ final class PlayerAndRadioTests: XCTestCase {
         XCTAssertEqual(MiniPlayerLayout.overlap(viewportBottom: 849, playerTop: 695), 154)
     }
 
+    func testRadioAdaptationFieldsAreOptionalOnOlderServers() throws {
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        let legacy = Data("{}".utf8)
+        XCTAssertNil(try decoder.decode(Profile.self, from: legacy).autoMood)
+        XCTAssertNil(try decoder.decode(PlayPayload.self, from: legacy).radioMood)
+        XCTAssertNil(try decoder.decode(EventResult.self, from: legacy).radioMood)
+        let settings = Data(#"{"adaptive_rotation":true,"auto_mood":false}"#.utf8)
+        let profile = try decoder.decode(Profile.self, from: settings)
+        XCTAssertEqual(profile.adaptiveRotation, true)
+        XCTAssertEqual(profile.autoMood, false)
+        let payload = Data(#"{"personal_radio":true,"radio_mood":"calm"}"#.utf8)
+        XCTAssertEqual(try decoder.decode(PlayPayload.self, from: payload).radioMood, "calm")
+        XCTAssertEqual(try decoder.decode(EventResult.self, from: payload).radioMood, "calm")
+    }
+
     func testMistPageSweepPeaksBetweenPagesAndClampsBounce() {
         for width: CGFloat in [320, 393, 768] {
             for fraction: CGFloat in [-0.2, 0, 0.5, 1, 1.2] {

@@ -101,6 +101,10 @@ func (e *Engine) pickRandomOrRelax(sess *Session) int64 {
 }
 
 func (e *Engine) pickTasteStart(sess *Session) int64 {
+	return e.pickTunedStart(sess, sess.Exclude, sessionMood{})
+}
+
+func (e *Engine) pickTunedStart(sess *Session, exclude map[int64]bool, mood sessionMood) int64 {
 	n := e.Idx.Size()
 	if n == 0 {
 		return 0
@@ -113,7 +117,7 @@ func (e *Engine) pickTasteStart(sess *Session) int64 {
 			}
 		}
 	}
-	for id := range sess.Exclude {
+	for id := range exclude {
 		recent[id] = true
 	}
 
@@ -139,6 +143,9 @@ func (e *Engine) pickTasteStart(sess *Session) int64 {
 	for _, p := range top {
 		meta := e.Idx.MetaAt(p.Row)
 		sim := p.Score + float32(0.75*queue.MoodPresetScore(meta, sess.MoodPreset))
+		if mood.strength > 0 {
+			sim += float32(mood.boost(meta, e.Idx.Vector(p.Row)))
+		}
 		candidates = append(candidates, pair{p.Row, sim})
 	}
 
@@ -301,7 +308,11 @@ func (e *Engine) dropBlockedFixedLocked(sess *Session, eval *rules.Evaluator) {
 }
 
 func (e *Engine) RefreshQueue(sess *Session, currentID int64, reason string) {
-	started := time.Now()
+	e.refreshQueue(sess, currentID, reason, e.radioInput(sess))
+}
+
+func (e *Engine) refreshQueue(sess *Session, currentID int64, reason string, input radioInput) {
+	started := input.now
 	defer func() { e.observe("queue_build", time.Since(started)) }()
 	previous := append([]queue.Item(nil), sess.Queue...)
 	e.excludeRuleTargets(sess)
@@ -317,7 +328,7 @@ func (e *Engine) RefreshQueue(sess *Session, currentID int64, reason string) {
 		size = min(size, limit)
 	}
 	dp := db.DayPart(time.Now().Hour())
-	prefs := e.radioPrefs()
+	prefs := input.prefs
 	decision := queue.DecideExplore(queue.ExploreInput{
 		Arms: e.exploreArms(), Counts: e.exploreCounts(), Size: size,
 		Lo: prefs.ExploreLo, Hi: prefs.ExploreHi, Discover: e.Discovering(),
@@ -346,15 +357,30 @@ func (e *Engine) RefreshQueue(sess *Session, currentID int64, reason string) {
 		MoodPreset:        sess.MoodPreset,
 		LearnedTransition: e.learnedTransition(),
 	}
+	plan := input.plan(e.Idx, sess, currentID)
+	sess.MoodLabel = plan.mood.label()
+	if plan.mood.strength > 0 {
+		opts.MoodAdjustment = plan.mood.boost
+	}
+	if plan.rotate {
+		opts.DistinctArtists = true
+	}
+	build := func(base map[int64]bool) []queue.Item {
+		for _, filter := range plan.filters(base) {
+			opts.Exclude = filter
+			if items := e.Builder.BuildCore(opts); len(items) > 0 {
+				return items
+			}
+		}
+		return nil
+	}
 	var built []queue.Item
 	if size > 0 {
 		if preferred := e.directionExclusions(sess, eval); preferred != nil {
-			opts.Exclude = preferred
-			built = e.Builder.BuildCore(opts)
+			built = build(preferred)
 		}
 		if len(built) == 0 {
-			opts.Exclude = sess.Exclude
-			built = e.Builder.BuildCore(opts)
+			built = build(sess.Exclude)
 		}
 	}
 	if reason != "" && sess.Mode != "share" {
@@ -374,6 +400,7 @@ func (e *Engine) RefreshQueue(sess *Session, currentID int64, reason string) {
 				item.RequestID = existing.RequestID
 				item.Source = existing.Source
 				item.FeaturesJSON = existing.FeaturesJSON
+				item.Intent = existing.Intent
 				kept[existing.ImpressionID] = true
 				continue
 			}
@@ -395,14 +422,17 @@ func (e *Engine) RefreshQueue(sess *Session, currentID int64, reason string) {
 			}
 		}
 		policy, _ := json.Marshal(map[string]any{
-			"schema_version":  queue.PolicySchemaVersion,
-			"explore_enabled": decision.Enabled,
-			"explore_share":   decision.ExploreShare,
-			"sampled_p":       decision.SampledP,
-			"source_p":        decision.SourceP,
-			"allocation":      decision.SourceShare,
-			"bounds":          []float64{decision.Bounds[0], decision.Bounds[1]},
-			"reason":          decision.Reason,
+			"schema_version":    queue.PolicySchemaVersion,
+			"explore_enabled":   decision.Enabled,
+			"adaptive_rotation": plan.rotate,
+			"mood_strength":     plan.mood.strength,
+			"mood_direction":    sess.MoodLabel,
+			"explore_share":     decision.ExploreShare,
+			"sampled_p":         decision.SampledP,
+			"source_p":          decision.SourceP,
+			"allocation":        decision.SourceShare,
+			"bounds":            []float64{decision.Bounds[0], decision.Bounds[1]},
+			"reason":            decision.Reason,
 		})
 		_ = e.Store.CreateRecommendationRequest(db.RecommendationRequest{
 			RequestID: requestID, SessionID: sess.ID, Reason: reason,
@@ -454,9 +484,12 @@ func (e *Engine) currentImpression(sess *Session, trackID int64, source, reason 
 	return item, request, impression
 }
 
-func (e *Engine) RebuildFixedQueue(sess *Session) {
+func (e *Engine) RebuildFixedQueue(sess *Session) { e.rebuildFixedQueue(sess, "") }
+
+func (e *Engine) rebuildFixedQueue(sess *Session, intent string) {
 	if IsFixedMode(sess.Mode) && sess.Current != 0 && sess.CurrentItem.ImpressionID == "" {
 		e.createCurrentImpression(sess, "manual", "playlist")
+		sess.CurrentItem.Intent = intent
 	}
 	sess.Queue = nil
 	limit := e.Cfg.QueueSize

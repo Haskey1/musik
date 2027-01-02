@@ -49,7 +49,7 @@ func (s *Store) LoadCatalogRows() ([]TrackRow, error) {
 		var segments string
 		if err := rows.Scan(&tr.ID, &tr.Path, &tr.Title, &tr.Artist, &segments, &tr.AlbumArtist, &tr.Album,
 			&tr.Duration, &tr.FileMD5, &tr.CreatedAt, &tr.ArtworkPath, &tr.ClusterID,
-			&tr.Dim, &tr.EmbeddingStamp, &tr.Year, &bpm, &lufs, &tr.KeyName); err != nil {
+			&tr.Dim, &tr.EmbeddingStamp, &tr.Year, &bpm, &lufs, &tr.KeyName, &tr.KeyMode); err != nil {
 			return err
 		}
 		tr.ArtistSegments = parseSegments(segments)
@@ -66,7 +66,7 @@ SELECT t.id, t.path, COALESCE(t.title,''), COALESCE(t.artist,''), COALESCE(t.art
        COALESCE(t.duration,0), COALESCE(t.file_md5,''), COALESCE(t.created_at,''),
        COALESCE(t.artwork_path,''), COALESCE(f.cluster_id, -1),
        COALESCE(f.embedding_dim,0), COALESCE(f.computed_at,''),
-       COALESCE(t.year, 0), f.bpm, COALESCE(f.lufs, t.lufs), COALESCE(f.key_name,'')`+readyTrackWhere+`
+       COALESCE(t.year, 0), f.bpm, COALESCE(f.lufs, t.lufs), COALESCE(f.key_name,''),COALESCE(f.mode,'')`+readyTrackWhere+`
 ORDER BY t.id`)
 }
 

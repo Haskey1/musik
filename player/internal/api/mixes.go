@@ -150,7 +150,7 @@ func (s *Server) handleMixPlay(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	startIdx := 0
+	startIdx := -1
 	if req.StartIndex != nil {
 		startIdx = *req.StartIndex
 	}

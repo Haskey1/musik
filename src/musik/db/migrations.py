@@ -782,6 +782,27 @@ def _track_replacements(conn: sqlite3.Connection) -> None:
     conn.execute(TRACK_REPLACEMENTS_DDL)
 
 
+RADIO_COLUMNS = (
+    ("radio_prefs", "adaptive_rotation INTEGER NOT NULL DEFAULT 1"),
+    ("radio_prefs", "auto_mood INTEGER NOT NULL DEFAULT 1"),
+    ("radio_prefs", "mood_reset_at TEXT"),
+    ("recommendation_impressions", "play_intent TEXT"),
+)
+RADIO_INDEXES = (
+    "CREATE INDEX IF NOT EXISTS idx_radio_recent ON recommendation_impressions"
+    "(profile_id, closed_at, id) WHERE played_at IS NOT NULL AND legacy = 0",
+    "CREATE INDEX IF NOT EXISTS idx_history_occurrence ON listening_history"
+    "(profile_id, impression_id, action)",
+)
+
+
+def _adaptive_radio(conn: sqlite3.Connection) -> None:
+    for table, definition in RADIO_COLUMNS:
+        _add_column(conn, table, definition)
+    for sql in RADIO_INDEXES:
+        conn.execute(sql)
+
+
 MIGRATIONS = (
     Migration(1, "baseline", _baseline),
     Migration(2, "future_data_foundation", _future_data_foundation),
@@ -799,6 +820,7 @@ MIGRATIONS = (
     Migration(14, "local_passwords", _local_passwords),
     Migration(15, "censored_tracks", _censored_tracks),
     Migration(16, "track_replacements", _track_replacements),
+    Migration(17, "adaptive_radio", _adaptive_radio),
 )
 LATEST_SCHEMA_VERSION = MIGRATIONS[-1].version
 

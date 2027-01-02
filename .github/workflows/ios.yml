@@ -33,6 +33,12 @@ jobs:
       - uses: actions/checkout@v4
       - name: Install XcodeGen
         run: bash ci-xcodegen.sh
+      - name: Ensure Metal compiler is available
+        run: |
+          if ! xcrun metal --version >/dev/null 2>&1; then
+            xcodebuild -downloadComponent MetalToolchain
+            xcrun metal --version
+          fi
       - name: Generate Xcode project
         run: xcodegen generate
       - name: Test iOS interactions
@@ -95,6 +101,12 @@ jobs:
       - uses: actions/checkout@v4
       - name: Install XcodeGen
         run: bash ci-xcodegen.sh
+      - name: Ensure Metal compiler is available
+        run: |
+          if ! xcrun metal --version >/dev/null 2>&1; then
+            xcodebuild -downloadComponent MetalToolchain
+            xcrun metal --version
+          fi
       - name: Generate Xcode project
         run: xcodegen generate
       - name: Build (unsigned)

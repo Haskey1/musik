@@ -61,6 +61,7 @@ struct PlayPayload: Decodable {
     var fixed: Bool?
     var maturity: String?
     var personalRadio: Bool?
+    var radioMood: String?
 
     func recoveryTrackID(avoiding heard: Set<Int>) -> Int? {
         if let id = current?.id, !heard.contains(id) { return id }
@@ -96,6 +97,7 @@ struct EventResult: Decodable {
     var rating: String?
     var ignored: Bool?
     var personalRadio: Bool?
+    var radioMood: String?
 }
 
 struct Mix: Decodable, Identifiable, Hashable {
@@ -228,6 +230,8 @@ struct Profile: Decodable {
     var exploreRatio: Double?
     var exploreLo: Double?
     var exploreHi: Double?
+    var adaptiveRotation: Bool?
+    var autoMood: Bool?
     var topArtists: [ArtistCount]?
 }
 

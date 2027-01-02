@@ -121,6 +121,9 @@ func annotateRadio(out map[string]any, sess *playback.Session) {
 	}
 	out["name"] = sess.StationName()
 	out["personal_radio"] = sess.PersonalRadio()
+	if sess.PersonalRadio() && sess.MoodLabel != "" {
+		out["radio_mood"] = sess.MoodLabel
+	}
 	if sess.Anchor.Kind != "" {
 		out["anchor"] = sess.Anchor
 	} else {

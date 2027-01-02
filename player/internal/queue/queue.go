@@ -10,6 +10,7 @@ import (
 )
 
 type Item struct {
+	Intent       string  `json:"play_intent,omitempty"`
 	ImpressionID string  `json:"impression_id,omitempty"`
 	RequestID    string  `json:"request_id,omitempty"`
 	Source       string  `json:"source,omitempty"`
